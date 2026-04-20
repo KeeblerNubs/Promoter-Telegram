@@ -1,21 +1,28 @@
-#gen_string.py
-
-from telethon.sync import TelegramClient
-from telethon.sessions import StringSession
 import asyncio
+import os
 
-# Replace with your own API ID and API Hash
-api_id = 9882137 
-api_hash = 'b7f5dc165954a8419bc346a42e4997cf'
+from telethon.sessions import StringSession
+from telethon.sync import TelegramClient
+
+
+def read_api_settings():
+    api_id = os.getenv("USER_API_ID")
+    api_hash = os.getenv("USER_API_HASH")
+
+    if not api_id:
+        api_id = input("Enter API ID: ").strip()
+    if not api_hash:
+        api_hash = input("Enter API Hash: ").strip()
+
+    return int(api_id), api_hash
+
 
 async def generate_string_session():
-    # The first parameter to TelegramClient is the session.
-    # Passing StringSession() (without an argument) will prompt for login details.
+    api_id, api_hash = read_api_settings()
     async with TelegramClient(StringSession(), api_id, api_hash) as client:
         print("Generated string session:")
-        # Save the session to a string and print it
         print(client.session.save())
 
-if __name__ == '__main__':
-    # Telethon requires an asyncio loop to run
+
+if __name__ == "__main__":
     asyncio.run(generate_string_session())
