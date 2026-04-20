@@ -1,117 +1,101 @@
-README.md
-# 🎬 Promoter
+# Promoter Telegram Bot
 
-A Telegram bot that helps you broadcast promotional messages to chats organized in folders. Perfect for channel owners, marketers, and anyone who needs to share content across multiple chats efficiently.
+Telegram broadcast bot powered by Telethon. It can send one promo message to all chats inside a Telegram folder, now with **Docker support** and **multi-account broadcasting**.
 
----
+## Features
 
-## ✨ Features
+- Capture promo from direct chat with bot (`/start` flow)
+- Load promo from Saved Messages
+- Send promo to all chats in a selected folder
+- Handles flood waits automatically
+- Supports text + media
+- Supports multiple Telegram user accounts in one run
 
-- **New Promo**: Compose or paste a promo message directly to the bot
-- **Use Last Saved**: Quickly reuse the most recent message from your Saved Messages
-- **Folder Broadcasting**: Send promos to all chats within a Telegram folder
-- **Progress Tracking**: Real-time animated progress during broadcasts
-- **Flood Wait Handling**: Automatic delays to prevent Telegram rate limits
-- **Media Support**: Handles text, images, videos, and premium emoji entities
+## Prerequisites
 
----
+- Telegram API ID + API Hash from https://my.telegram.org
+- Bot token from @BotFather
+- Session string(s) for user account(s)
 
-## 📋 Prerequisites
-
-Before you begin, you'll need:
-
-1. **Python 3.7+** installed on your system
-2. A **Telegram account**
-3. A **Telegram Bot Token** from @BotFather
-
----
-
-## 🚀 Setup Instructions
-
-### Step 1: Install Dependencies
+## Generate a Session String
 
 ```bash
-pip install telethon
-Step 2: Get Telegram API Credentials
-Go to https://my.telegram.org
-Log in with your phone number
-Click on "API development tools"
-Create a new application (if you haven't already)
-Copy your API ID and API Hash
-Step 3: Generate Session String
-Use the included gen_string.py script:
-
+pip install -r requirements.txt
 python gen_string.py
-Enter your API ID and API Hash when prompted
-Enter your phone number (with country code, e.g., +1234567890)
-Enter the login code sent to your Telegram
-Copy the generated Session String
-Step 4: Create Your Bot
-Open Telegram and search for @BotFather
-Send /newbot and follow the prompts
-Copy the Bot Token provided
-Step 5: Configure pb.py
-Open pb.py and edit the configuration section at the top:
+```
 
-BOT_TOKEN = "YOUR_BOT_TOKEN_HERE"
-USER_API_ID = 12345678  # Your API ID (integer, no quotes)
-USER_API_HASH = "your_api_hash_here"
-USER_SESSION_STRING = "your_session_string_here"
-💡 Optional: You can also set these as environment variables:
+You can also prefill credentials with env vars:
 
-export BOT_TOKEN="your_token"
-export USER_API_ID="12345678"
+```bash
+export USER_API_ID="123456"
 export USER_API_HASH="your_hash"
-export USER_SESSION_STRING="your_string"
-Step 6: Create Chat Folders
-The bot broadcasts to Telegram Chat Folders. Make sure you've created folders in your Telegram app:
+python gen_string.py
+```
 
-Open Telegram → Settings → Chat Folders
-Create a new folder (e.g., "Broadcast List")
-Add the chats you want to receive promos
-▶️ Running the Bot
-python pb.py
-You should see:
+## Configuration
 
-Starting user client...
-Starting bot client...
-🎬 PromoCourier is READY!
-📖 Bot Commands
-Command	Description
-/start	Open the main menu
-/setpromo	Load the last message from Saved Messages as your promo
-/testpromo	Send the current promo to your Saved Messages (for testing)
-/send <folder>	Send promo to all chats in a specific folder
-🎯 How to Use
-Start the bot and tap /start
-Choose an option:
-✨ New Promo: Send your promo message to the bot (text, image, video, etc.)
-🔄 Use Last Saved: Loads the most recent message from your Saved Messages
-Tap "📤 Choose Folder and Send"
-Select a folder from the list
-Watch the progress as your promo is broadcast to all chats in that folder!
-⚠️ Important Notes
-Rate Limits: The bot includes built-in delays to avoid Telegram flood waits. Don't modify these unless you know what you're doing.
-Session Security: Your session string gives full access to your Telegram account. Never share it publicly!
-Folder Required: You must create chat folders in Telegram first. The bot cannot create folders for you.
-Saved Messages: The "Use Last Saved" option requires you to forward a message to your Saved Messages first.
-🛠️ Troubleshooting
-Issue	Solution
-No folders found	Create chat folders in Telegram Settings → Chat Folders
-Saved Messages is empty	Forward a promo message to Saved Messages first
-Flood wait	The bot handles this automatically. Just wait for it to resume.
-Session expired	Regenerate your session string using gen_string.py
-Bot not responding	Check if the bot token is correct and the bot is running
-📁 File Structure
-promocourier/
-├── pb.py              # Main bot script
-├── gen_string.py      # Session string generator
-├── requirements.txt   # Python dependencies (optional)
-└── README.md          # This file
-📄 License
-This project is provided as-is for personal use. Use responsibly and respect Telegram's Terms of Service.
+Copy `.env.example` to `.env` and fill values:
 
-🙏 Credits
-Built with Telethon – A powerful Python Telegram client library.
+```bash
+cp .env.example .env
+```
 
-Happy Broadcasting! 🚀
+### Option A: single account
+
+Set:
+- `BOT_TOKEN`
+- `USER_API_ID`
+- `USER_API_HASH`
+- `USER_SESSION_STRING`
+
+### Option B: multiple accounts
+
+Set:
+- `BOT_TOKEN`
+- `USER_ACCOUNTS_JSON` as JSON array
+
+Example:
+
+```env
+USER_ACCOUNTS_JSON=[{"name":"Main","api_id":111111,"api_hash":"hash1","session":"session1"},{"name":"Backup","api_id":222222,"api_hash":"hash2","session":"session2"}]
+```
+
+If `USER_ACCOUNTS_JSON` is present, single-account variables are ignored.
+
+## Run with Docker
+
+```bash
+docker compose up --build -d
+```
+
+View logs:
+
+```bash
+docker compose logs -f
+```
+
+Stop:
+
+```bash
+docker compose down
+```
+
+## Run locally (without Docker)
+
+```bash
+pip install -r requirements.txt
+python promoter.py
+```
+
+## Bot commands
+
+- `/start` interactive flow
+- `/setpromo` load latest Saved Messages promo
+- `/testpromo` send current promo to Saved Messages
+- `/send <folder>` send promo to the named folder across all configured accounts
+
+## Notes
+
+- Keep session strings private; they grant account access.
+- Telegram rate limits still apply; the bot uses delays and flood wait retries.
+- Folder names are matched exactly (case-insensitive).
