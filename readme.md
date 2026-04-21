@@ -21,9 +21,10 @@ Telegram broadcast bot powered by Telethon. It can send one promo message to all
 ## Generate a Session String
 
 ```bash
-pip install -r requirements.txt
 python gen_string.py
 ```
+
+`gen_string.py` auto-installs dependencies from `requirements.txt` before starting.
 
 You can also prefill credentials with env vars:
 
