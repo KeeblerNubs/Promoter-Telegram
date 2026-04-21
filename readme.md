@@ -10,6 +10,7 @@ Telegram broadcast bot powered by Telethon. It can send one promo message to all
 - Handles flood waits automatically
 - Supports text + media
 - Supports multiple Telegram user accounts in one run
+- Auto-installs Python dependencies on startup via `run.py`
 
 ## Prerequisites
 
@@ -83,8 +84,7 @@ docker compose down
 ## Run locally (without Docker)
 
 ```bash
-pip install -r requirements.txt
-python promoter.py
+python run.py  # auto-installs dependencies first
 ```
 
 ## Bot commands
