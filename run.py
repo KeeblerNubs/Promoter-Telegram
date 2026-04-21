@@ -1,6 +1,47 @@
+import os
 import subprocess
 import sys
 from pathlib import Path
+
+
+def load_dotenv() -> None:
+    dotenv_path = Path(__file__).with_name(".env")
+    if not dotenv_path.exists():
+        return
+
+    for raw_line in dotenv_path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        key = key.strip()
+        if not key:
+            continue
+        value = value.strip().strip('"').strip("'")
+        if key not in os.environ:
+            os.environ[key] = value
+
+
+def validate_required_env() -> None:
+    bot_token = os.getenv("BOT_TOKEN", "").strip()
+    accounts_json = os.getenv("USER_ACCOUNTS_JSON", "").strip()
+
+    single_account_keys = ["USER_API_ID", "USER_API_HASH", "USER_SESSION_STRING"]
+    single_account_ready = all(os.getenv(k, "").strip() for k in single_account_keys)
+    account_config_ready = bool(accounts_json) or single_account_ready
+
+    if bot_token and account_config_ready:
+        return
+
+    lines = ["❌ Missing required configuration."]
+    if not bot_token:
+        lines.append("   - BOT_TOKEN is required.")
+    if not account_config_ready:
+        lines.append(
+            "   - Provide USER_ACCOUNTS_JSON or all of USER_API_ID/USER_API_HASH/USER_SESSION_STRING."
+        )
+    lines.append("   - See .env.example and create .env in /app before starting the container.")
+    raise SystemExit("\n".join(lines))
 
 
 def install_requirements() -> None:
@@ -20,9 +61,14 @@ def run_bot() -> None:
         raise SystemExit("❌ promoter.py not found.")
 
     print("🚀 Starting Promoter Telegram bot...")
-    subprocess.check_call([sys.executable, str(promoter)])
+    try:
+        subprocess.check_call([sys.executable, str(promoter)])
+    except subprocess.CalledProcessError as exc:
+        raise SystemExit(f"❌ promoter.py exited with status {exc.returncode}.") from exc
 
 
 if __name__ == "__main__":
+    load_dotenv()
+    validate_required_env()
     install_requirements()
     run_bot()
