@@ -8,6 +8,6 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY promoter.py gen_string.py readme.md ./
+COPY promoter.py gen_string.py readme.md run.py ./
 
-CMD ["python", "promoter.py"]
+CMD ["python", "run.py"]
