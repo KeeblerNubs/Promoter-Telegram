@@ -69,6 +69,8 @@ If `USER_ACCOUNTS_JSON` is present, single-account variables are ignored.
 docker compose up --build -d
 ```
 
+> `run.py` performs a config preflight before booting. If required variables are missing, the container exits with a clear error and points to `.env.example`.
+
 View logs:
 
 ```bash
