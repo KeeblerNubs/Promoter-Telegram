@@ -36,6 +36,16 @@ def create_spinner_animation(step=0):
     return spinners[step % len(spinners)]
 
 
+def parse_int(value, field_name: str) -> int:
+    raw = str(value).strip() if value is not None else ""
+    if not raw:
+        return 0
+    try:
+        return int(raw)
+    except ValueError as exc:
+        raise SystemExit(f"❌ {field_name} must be an integer, got: {value!r}") from exc
+
+
 def load_accounts() -> List[dict]:
     accounts_json = os.getenv("USER_ACCOUNTS_JSON", "").strip()
 
@@ -50,7 +60,7 @@ def load_accounts() -> List[dict]:
         normalized = []
         for idx, acc in enumerate(parsed, start=1):
             name = acc.get("name") or f"Account {idx}"
-            api_id = int(acc.get("api_id", 0))
+            api_id = parse_int(acc.get("api_id", 0), f"USER_ACCOUNTS_JSON[{idx - 1}].api_id")
             api_hash = acc.get("api_hash", "")
             session = acc.get("session", "")
             if not api_id or not api_hash or not session:
@@ -67,7 +77,7 @@ def load_accounts() -> List[dict]:
             )
         return normalized
 
-    user_api_id = int(os.getenv("USER_API_ID", "0"))
+    user_api_id = parse_int(os.getenv("USER_API_ID", "0"), "USER_API_ID")
     user_api_hash = os.getenv("USER_API_HASH", "")
     user_session_string = os.getenv("USER_SESSION_STRING", "")
     if user_api_id and user_api_hash and user_session_string:
@@ -102,8 +112,17 @@ BOT_TOKEN = os.getenv("BOT_TOKEN", "")
 if not BOT_TOKEN:
     raise SystemExit("❌ Missing BOT_TOKEN.")
 
-BOT_API_ID = int(os.getenv("BOT_API_ID", str(ACCOUNT_CONFIGS[0]["api_id"])))
-BOT_API_HASH = os.getenv("BOT_API_HASH", ACCOUNT_CONFIGS[0]["api_hash"])
+bot_api_id_raw = os.getenv("BOT_API_ID")
+BOT_API_ID = parse_int(
+    bot_api_id_raw if bot_api_id_raw and bot_api_id_raw.strip() else ACCOUNT_CONFIGS[0]["api_id"],
+    "BOT_API_ID",
+)
+bot_api_hash_raw = os.getenv("BOT_API_HASH")
+BOT_API_HASH = (
+    bot_api_hash_raw.strip()
+    if bot_api_hash_raw and bot_api_hash_raw.strip()
+    else ACCOUNT_CONFIGS[0]["api_hash"]
+)
 if not BOT_API_ID or not BOT_API_HASH:
     raise SystemExit("❌ Missing BOT_API_ID/BOT_API_HASH.")
 
