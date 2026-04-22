@@ -202,6 +202,25 @@ async def capture_promo_from_saved():
     return msgs[0] if msgs else None
 
 
+async def save_incoming_promo_to_primary(incoming_msg):
+    text = incoming_msg.raw_text or ""
+    entities = incoming_msg.entities or []
+    media = incoming_msg.media
+
+    if media and not isinstance(media, MessageMediaWebPage):
+        file_bytes = await bot.download_media(incoming_msg, file=bytes)
+        if file_bytes:
+            await PRIMARY_USER.send_file(
+                "me",
+                file=file_bytes,
+                caption=text,
+                formatting_entities=entities,
+            )
+            return
+
+    await PRIMARY_USER.send_message("me", text, formatting_entities=entities, link_preview=True)
+
+
 def get_start_keyboard():
     return [
         [Button.inline("✨ New Promo", b"new_promo")],
@@ -382,7 +401,7 @@ async def capture_composed_promo(e):
         return
 
     awaiting_promo_input.pop(e.sender_id)
-    await PRIMARY_USER.forward_messages("me", e.message, from_peer=await bot.get_input_entity(e.sender_id))
+    await save_incoming_promo_to_primary(e.message)
 
     msgs = await PRIMARY_USER.get_messages("me", limit=1)
     promo_msg = msgs[0] if msgs else e.message
