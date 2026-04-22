@@ -16,16 +16,33 @@ def install_requirements() -> None:
     )
 
 
-def read_api_settings() -> tuple[int, str]:
-    api_id = os.getenv("USER_API_ID")
-    api_hash = os.getenv("USER_API_HASH")
+def get_env_or_input(key: str, prompt: str) -> str:
+    """Get value from env or prompt user. Reject empty input."""
+    value = os.getenv(key)
 
-    if not api_id:
-        api_id = input("Enter API ID: ").strip()
-    if not api_hash:
-        api_hash = input("Enter API Hash: ").strip()
+    if value and value.strip():
+        return value.strip()
 
-    return int(api_id), api_hash
+    while True:
+        value = input(prompt).strip()
+        if value:
+            return value
+        print("⚠️ Value cannot be empty. Try again.")
+
+
+def get_api_id() -> int:
+    """Safely get API ID as int."""
+    while True:
+        raw = get_env_or_input("USER_API_ID", "Enter API ID: ")
+        try:
+            return int(raw)
+        except ValueError:
+            print(f"⚠️ '{raw}' is not a valid number. Try again.")
+
+
+def get_api_hash() -> str:
+    """Safely get API hash."""
+    return get_env_or_input("USER_API_HASH", "Enter API Hash: ")
 
 
 async def generate_string_session() -> None:
@@ -34,11 +51,27 @@ async def generate_string_session() -> None:
     from telethon.sessions import StringSession
     from telethon.sync import TelegramClient
 
-    api_id, api_hash = read_api_settings()
+    api_id = get_api_id()
+    api_hash = get_api_hash()
+
+    print("\n🔐 Starting Telegram login...")
+    print("You may be asked for your phone number and a code.\n")
+
     async with TelegramClient(StringSession(), api_id, api_hash) as client:
-        print("Generated string session:")
-        print(client.session.save())
+        session_string = client.session.save()
+
+        print("\n✅ Generated string session:\n")
+        print(session_string)
+
+        # Optional: auto-save to file
+        with open("session.txt", "w") as f:
+            f.write(session_string)
+
+        print("\n💾 Saved to session.txt")
 
 
 if __name__ == "__main__":
-    asyncio.run(generate_string_session())
+    try:
+        asyncio.run(generate_string_session())
+    except KeyboardInterrupt:
+        print("\n❌ Cancelled by user.")
