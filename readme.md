@@ -64,6 +64,45 @@ USER_ACCOUNTS_JSON=[{"name":"Main","api_id":111111,"api_hash":"hash1","session":
 
 If `USER_ACCOUNTS_JSON` is present, single-account variables are ignored.
 
+### Detailed example: adding more accounts
+
+Use this workflow each time you add a new Telegram account.
+
+1) Generate a session string for the new account:
+
+```bash
+python gen_string.py
+```
+
+2) Copy the generated string.
+
+3) Add a new object to `USER_ACCOUNTS_JSON` in `.env`.
+
+Example with 3 accounts:
+
+```env
+BOT_TOKEN=123456:ABCDEF
+USER_ACCOUNTS_JSON=[
+  {"name":"Main","api_id":111111,"api_hash":"hash_main","session":"session_main"},
+  {"name":"Backup","api_id":222222,"api_hash":"hash_backup","session":"session_backup"},
+  {"name":"NewAccount","api_id":333333,"api_hash":"hash_new","session":"session_new"}
+]
+```
+
+4) Restart the bot so it reloads the updated account list:
+
+```bash
+docker compose down && docker compose up -d
+```
+
+5) Verify accounts loaded in logs:
+
+```bash
+docker compose logs -f
+```
+
+You should see each account initialize and connect. After that, `/send <folder>` will broadcast from all configured accounts.
+
 ## Run with Docker
 
 ```bash
