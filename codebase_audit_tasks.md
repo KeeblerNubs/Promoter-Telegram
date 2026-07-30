@@ -22,7 +22,7 @@
 
 **Issue found:** In the callback flow, selecting a folder (`data.startswith("folder_")`) can call `send_promo_to_chat(d.id, promo_msg)` even if `promo_msg` is `None`, leading to a runtime error when `promo_msg.raw_text` is accessed.
 
-**Why this matters:** Users can reach folder selection and trigger a broken send path, causing failed broadcasts and poor UX.
+**Why this matters:** Users can reach folder selection and trigger a broken send path, causing f ailed broadcasts and poor UX.
 
 **Proposed implementation task:**
 - Add an early guard in the `folder_` callback branch:
