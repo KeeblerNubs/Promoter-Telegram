@@ -80,9 +80,11 @@ Select directly from the main Admin Control Panel:
 │       ├── forwarder.py           # Multi-account Instant Forwarder, album & edit/delete sync
 │       ├── timed_forwarder.py     # Timed Mode loop with Last-X in-memory buffer
 │       └── auto_reply.py          # Cooldown-protected Auto-Promo reply handler
+├── start.bat                      # One-click Windows launcher (auto-creates .venv & installs deps)
 ├── scripts/
 │   ├── generate_session.py        # Interactive QR Code + Phone/2FA session generator
-│   └── start.ps1                  # Windows PowerShell launcher
+│   ├── generate_session.bat       # One-click Windows session generator launcher
+│   └── start.ps1                  # Windows PowerShell launcher (auto-bootstraps .venv)
 ├── tests/                         # Offline unittest suite
 ├── Dockerfile                     # Python 3.12-slim image with /app/data volume
 ├── requirements.txt
@@ -91,29 +93,25 @@ Select directly from the main Admin Control Panel:
 
 ---
 
-## Windows PowerShell Quick Start (4 Accounts)
+## Windows Quick Start (4 Accounts — No ExecutionPolicy Errors)
 
-1. **Create a virtual environment and install dependencies**:
-   ```powershell
-   python -m venv .venv
-   .\.venv\Scripts\Activate.ps1
-   pip install -r requirements.txt
-   ```
-2. **Generate a session string for each of your 4 Telegram accounts** (QR Code recommended):
-   ```powershell
-   python scripts\generate_session.py
-   ```
-3. **Create `.env` and fill your credentials**:
+> **Important**: On Windows, PowerShell blocks `.ps1` scripts downloaded from GitHub by default (`ExecutionPolicy`). Use **`start.bat`** and **`scripts\generate_session.bat`** — they bypass PowerShell ExecutionPolicy automatically, create `.venv`, and install `requirements.txt` on first run.
+
+1. **Generate a session string for each of your 4 Telegram accounts** (QR Code recommended):
+   - Double-click `scripts\generate_session.bat` (or run `.\scripts\generate_session.bat` in PowerShell).
+2. **Create `.env` and fill your credentials**:
    ```powershell
    Copy-Item .env.example .env
    notepad .env
    ```
    Fill `BOT_TOKEN`, `ADMIN_ID`, default `API_ID`/`API_HASH`, and `ACCOUNT_1_SESSION` through `ACCOUNT_4_SESSION`.
-4. **Start the bot**:
+3. **Start the bot**:
+   - Double-click **`start.bat`** or run in PowerShell from the project root folder:
    ```powershell
-   .\scripts\start.ps1
+   .\start.bat
    ```
-5. **Configure in Telegram**:
+   *(If you prefer PowerShell `.ps1`, run: `powershell -ExecutionPolicy Bypass -File .\scripts\start.ps1` — it also auto-installs `.venv` and `requirements.txt` on first run.)*
+4. **Configure in Telegram**:
    - Send `/start` to your Admin Bot (pins `🏠 Menu`).
    - Tap **🔍 1. Scan Chats & Topics** to scan all forum supergroups (with topics visibly listed), groups, channels, Telegram folders, and group slow-mode cooldowns across all 4 accounts.
    - Tap **✅ Select Targets (Checkmarks)** to toggle `✅`/`⬜` directly on individual forum topics, groups, channels, or folders.

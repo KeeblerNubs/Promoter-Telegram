@@ -9,7 +9,19 @@ import sys
 
 from forwarder import __version__
 from forwarder.config import ConfigError, load_config
-from forwarder.main import InstanceLockError, SessionAuthError, run_app
+
+try:
+    from forwarder.main import InstanceLockError, SessionAuthError, run_app
+except ModuleNotFoundError as exc:
+    print(
+        f"Missing dependency: {exc.name}\n"
+        "Install dependencies with:\n"
+        "  pip install -r requirements.txt\n"
+        "Or on Windows simply run:\n"
+        "  .\\start.bat",
+        file=sys.stderr,
+    )
+    raise SystemExit(1) from exc
 
 
 def _configure_utf8_console() -> None:

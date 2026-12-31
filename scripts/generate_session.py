@@ -12,10 +12,26 @@ import getpass
 import os
 import sys
 
-from dotenv import load_dotenv
-from telethon import TelegramClient
-from telethon.errors import SessionPasswordNeededError
-from telethon.sessions import StringSession
+try:
+    from dotenv import load_dotenv
+except ImportError:
+    def load_dotenv(*_args: object, **_kwargs: object) -> bool:
+        return False
+
+try:
+    from telethon import TelegramClient
+    from telethon.errors import SessionPasswordNeededError
+    from telethon.sessions import StringSession
+except ModuleNotFoundError as exc:
+    print(
+        f"Missing dependency: {exc.name}\n"
+        "Install dependencies first with:\n"
+        "  pip install -r requirements.txt\n"
+        "Or on Windows run:\n"
+        "  scripts\\generate_session.bat",
+        file=sys.stderr,
+    )
+    raise SystemExit(1) from exc
 
 
 def _configure_utf8_console() -> None:
