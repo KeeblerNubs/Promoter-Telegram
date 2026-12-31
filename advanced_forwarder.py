@@ -9,7 +9,7 @@ import sys
 
 from forwarder import __version__
 from forwarder.config import ConfigError, load_config
-from forwarder.main import SessionAuthError, run_app
+from forwarder.main import InstanceLockError, SessionAuthError, run_app
 
 
 def _configure_utf8_console() -> None:
@@ -50,6 +50,9 @@ def main() -> int:
 
     try:
         asyncio.run(run_app(config))
+    except InstanceLockError as exc:
+        print(f"\nInstance lock error:\n{exc}", file=sys.stderr)
+        return 4
     except SessionAuthError as exc:
         print(f"\nAuthentication error:\n{exc}", file=sys.stderr)
         return 3

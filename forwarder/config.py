@@ -107,10 +107,13 @@ class Config:
     bot_session_path: Path = Path("data/bot_session")
     album_coalesce_seconds: float = 0.45
     loop_ring_size: int = 5000
-    global_send_rate: float = 4.0
-    global_send_burst: int = 6
-    dispatch_concurrency: int = 5
-    per_chat_min_interval: float = 1.2
+    global_send_rate: float = 1.0
+    global_send_burst: int = 2
+    dispatch_concurrency: int = 3
+    per_chat_min_interval: float = 1.5
+    max_sends_per_minute: int = 30
+    send_jitter_min: float = 0.15
+    send_jitter_max: float = 0.45
     max_flood_retry_seconds: int = 60
     max_flood_retries: int = 2
     max_slowmode_retry_seconds: int = 3600
@@ -329,17 +332,33 @@ def load_config(
     global_send_rate = _parse_float_field(
         _get_first(source_env, "GLOBAL_SEND_RATE"),
         "GLOBAL_SEND_RATE",
-        4.0,
+        1.0,
         errors,
-        minimum=0.5,
+        minimum=0.25,
     )
     per_chat_min_interval = _parse_float_field(
         _get_first(source_env, "PER_CHAT_MIN_INTERVAL"),
         "PER_CHAT_MIN_INTERVAL",
-        1.2,
+        1.5,
         errors,
         minimum=0.0,
     )
+    send_jitter_min = _parse_float_field(
+        _get_first(source_env, "SEND_JITTER_MIN"),
+        "SEND_JITTER_MIN",
+        0.15,
+        errors,
+        minimum=0.0,
+    )
+    send_jitter_max = _parse_float_field(
+        _get_first(source_env, "SEND_JITTER_MAX"),
+        "SEND_JITTER_MAX",
+        0.45,
+        errors,
+        minimum=0.0,
+    )
+    if send_jitter_max < send_jitter_min:
+        errors.append("- SEND_JITTER_MAX must be >= SEND_JITTER_MIN.")
 
     loop_ring_size = _parse_int_field(
         _get_first(source_env, "LOOP_RING_SIZE", default="5000"),
@@ -347,14 +366,20 @@ def load_config(
         errors,
     )
     global_send_burst = _parse_int_field(
-        _get_first(source_env, "GLOBAL_SEND_BURST", default="6"),
+        _get_first(source_env, "GLOBAL_SEND_BURST", default="2"),
         "GLOBAL_SEND_BURST",
         errors,
     )
     dispatch_concurrency = _parse_int_field(
-        _get_first(source_env, "DISPATCH_CONCURRENCY", default="5"),
+        _get_first(source_env, "DISPATCH_CONCURRENCY", default="3"),
         "DISPATCH_CONCURRENCY",
         errors,
+    )
+    max_sends_per_minute = _parse_int_field(
+        _get_first(source_env, "MAX_SENDS_PER_MINUTE", default="30"),
+        "MAX_SENDS_PER_MINUTE",
+        errors,
+        positive=False,
     )
     max_flood_retry_seconds = _parse_int_field(
         _get_first(source_env, "MAX_FLOOD_RETRY_SECONDS", default="60"),
@@ -422,6 +447,9 @@ def load_config(
         global_send_burst=global_send_burst,
         dispatch_concurrency=dispatch_concurrency,
         per_chat_min_interval=per_chat_min_interval,
+        max_sends_per_minute=max_sends_per_minute,
+        send_jitter_min=send_jitter_min,
+        send_jitter_max=send_jitter_max,
         max_flood_retry_seconds=max_flood_retry_seconds,
         max_flood_retries=max_flood_retries,
         max_slowmode_retry_seconds=max_slowmode_retry_seconds,

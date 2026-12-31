@@ -17,6 +17,7 @@ from forwarder.entities import (
     extract_forwardable_media,
     extract_topic_id,
     get_raw_text_and_entities,
+    resolve_account_media_handles,
     send_album_messages,
     send_prepared_items,
     send_single_message,
@@ -436,12 +437,28 @@ class InstantForwarder:
         priority: DispatchPriority = DispatchPriority.FORWARD,
         label: str = "chatbox",
     ) -> list[asyncio.Future[Any]]:
-        """Dispatch in-memory PreparedItem(s) across 1..N accounts without persisting to Saved Messages."""
+        """Dispatch PreparedItem(s) across 1..N accounts using upload-once InputMedia reuse."""
         if not items or not targets:
             return []
 
         rewrite_opts = self._rewrite_options()
         futures: list[asyncio.Future[Any]] = []
+        # Per-account media upload cache: uploads binary media ONCE per account for the whole wave.
+        account_media_locks: dict[str, asyncio.Lock] = {}
+        account_resolved_items: dict[str, list[PreparedItem]] = {}
+
+        async def _get_items_for_account(dest: AccountRuntime) -> list[PreparedItem]:
+            cached = account_resolved_items.get(dest.key)
+            if cached is not None:
+                return cached
+            lock = account_media_locks.setdefault(dest.key, asyncio.Lock())
+            async with lock:
+                cached = account_resolved_items.get(dest.key)
+                if cached is not None:
+                    return cached
+                resolved = await resolve_account_media_handles(dest.client, items)
+                account_resolved_items[dest.key] = resolved
+                return resolved
 
         for target, dest_account, stagger_offset in self._order_and_stagger_targets(
             targets, self._primary.key
@@ -454,10 +471,11 @@ class InstantForwarder:
                 dest: AccountRuntime = dest_account,
                 opts: dict[str, Any] = rewrite_opts,
             ) -> list[Any]:
+                ready_items = await _get_items_for_account(dest)
                 sent_list = await send_prepared_items(
                     dest.client,
                     t.chat_id,
-                    items,
+                    ready_items,
                     reply_to=t.topic_id or None,
                     **opts,
                 )

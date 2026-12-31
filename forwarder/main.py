@@ -1,10 +1,12 @@
-"""Multi-account + Admin Control Bot supervised asyncio lifecycle."""
+"""Multi-account + Admin Control Bot supervised asyncio lifecycle with safety guards."""
 
 from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import signal
+from pathlib import Path
 from typing import Any
 
 from telethon import TelegramClient
@@ -24,6 +26,79 @@ logger = logging.getLogger(__name__)
 
 class SessionAuthError(RuntimeError):
     """Raised when a userbot session is missing, invalid, expired, or belongs to a bot account."""
+
+
+class InstanceLockError(RuntimeError):
+    """Raised when another instance is already running with the same sessions."""
+
+
+def _is_pid_running(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return True
+
+
+class ProcessLock:
+    """Cross-platform (Windows & POSIX) single-instance lockfile preventing AuthKeyDuplicatedError."""
+
+    def __init__(self, lock_path: Path) -> None:
+        self.lock_path = Path(lock_path)
+        self._acquired = False
+
+    def acquire(self) -> None:
+        self.lock_path.parent.mkdir(parents=True, exist_ok=True)
+        for _ in range(2):
+            try:
+                fd = os.open(
+                    str(self.lock_path),
+                    os.O_CREAT | os.O_EXCL | os.O_WRONLY,
+                )
+                try:
+                    os.write(fd, str(os.getpid()).encode("ascii"))
+                finally:
+                    os.close(fd)
+                self._acquired = True
+                return
+            except FileExistsError:
+                existing_pid = self._read_existing_pid()
+                if existing_pid and existing_pid != os.getpid() and _is_pid_running(existing_pid):
+                    raise InstanceLockError(
+                        f"Another instance is already running (PID {existing_pid}, lock: {self.lock_path}).\n"
+                        "Running two instances with the same Telegram StringSessions triggers "
+                        "AuthKeyDuplicatedError and disconnects your accounts. Close the existing "
+                        "PowerShell window first."
+                    )
+                # Stale lock left after a hard crash — reclaim cleanly.
+                try:
+                    self.lock_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+
+        raise InstanceLockError(f"Could not acquire instance lock at {self.lock_path}.")
+
+    def _read_existing_pid(self) -> int:
+        try:
+            return int(self.lock_path.read_text(encoding="ascii").strip())
+        except Exception:
+            return 0
+
+    def release(self) -> None:
+        if not self._acquired:
+            return
+        self._acquired = False
+        try:
+            if self._read_existing_pid() == os.getpid():
+                self.lock_path.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 async def verify_userbot_session(userbot: Any, *, account_label: str = "USER_SESSION") -> Any:
@@ -60,6 +135,12 @@ class ForwarderApplication:
             config.db_path,
             default_interval_seconds=config.default_schedule_interval_seconds,
         )
+        lock_file = (
+            config.db_path.parent / "forwarder.lock"
+            if str(config.db_path) != ":memory:"
+            else Path("data/forwarder.lock")
+        )
+        self.process_lock = ProcessLock(lock_file)
 
         account_configs: list[AccountConfig] = (
             list(config.accounts)
@@ -82,14 +163,23 @@ class ForwarderApplication:
                 acc_cfg.api_id,
                 acc_cfg.api_hash,
                 sequential_updates=False,
+                auto_reconnect=True,
+                connection_retries=None,
+                retry_delay=2,
+                request_retries=3,
             )
-            # Preserve raw formatting entities verbatim (never Markdown-unparse).
+            # Preserve raw formatting entities verbatim and NEVER let Telethon silently
+            # sleep on FloodWait/SlowModeWait behind our AdaptiveRateController's back.
             client.parse_mode = None
+            client.flood_sleep_threshold = 0
 
             rc = AdaptiveRateController(
                 global_rate=config.global_send_rate,
                 burst=config.global_send_burst,
                 per_chat_min_interval=config.per_chat_min_interval,
+                max_sends_per_minute=config.max_sends_per_minute,
+                send_jitter_min=config.send_jitter_min,
+                send_jitter_max=config.send_jitter_max,
                 peer_flood_pause_seconds=config.peer_flood_pause_seconds,
             )
             disp = ForwardDispatcher(
@@ -122,6 +212,10 @@ class ForwarderApplication:
             config.api_id,
             config.api_hash,
             sequential_updates=False,
+            auto_reconnect=True,
+            connection_retries=None,
+            retry_delay=2,
+            request_retries=3,
         )
 
         self.instant_forwarder = InstantForwarder(
@@ -163,47 +257,73 @@ class ForwarderApplication:
     def request_shutdown(self) -> None:
         self._stop_event.set()
 
+    async def _warm_entity_caches(self) -> None:
+        """Warm StringSession in-memory entity caches concurrently so sends skip cold lookups."""
+        async def _warm_one(acc: AccountRuntime) -> None:
+            try:
+                dialogs = await acc.client.get_dialogs(limit=None)
+                logger.info(
+                    "Entity cache warmed for [%s]: %d dialog(s) loaded.",
+                    acc.name,
+                    len(dialogs),
+                )
+            except Exception as exc:
+                logger.warning("Entity cache warmup skipped for [%s]: %s", acc.name, exc)
+
+        await asyncio.gather(*(_warm_one(acc) for acc in self.accounts))
+
     async def start(self) -> None:
-        self.db.connect()
-        slowmode_map = self.db.get_chat_slowmode_map()
-        for acc in self.accounts:
-            acc.rate_controller.load_slowmode_map(slowmode_map)
-        logger.info(
-            "Starting Auto-Forwarder & Promo Bot v%s (%d user account(s), SQLite WAL=%s)",
-            __version__,
-            len(self.accounts),
-            self.db.get_journal_mode(),
-        )
+        self.process_lock.acquire()
+        try:
+            self.db.connect()
+            slowmode_map = self.db.get_chat_slowmode_map()
+            for acc in self.accounts:
+                acc.rate_controller.load_slowmode_map(slowmode_map)
 
-        for acc in self.accounts:
-            me = await verify_userbot_session(
-                acc.client, account_label=f"Account '{acc.name}' ({acc.key})"
-            )
-            acc.user_id = int(getattr(me, "id", 0))
             logger.info(
-                "Userbot [%s] authenticated as %s (id=%s)",
-                acc.name,
-                getattr(me, "username", None) or getattr(me, "first_name", "user"),
-                acc.user_id,
+                "Starting Auto-Forwarder & Promo Bot v%s (%d account(s), rate=%.2f msg/s, cap=%d/min, WAL=%s)",
+                __version__,
+                len(self.accounts),
+                self.config.global_send_rate,
+                self.config.max_sends_per_minute,
+                self.db.get_journal_mode(),
             )
 
-        await self.bot.start(bot_token=self.config.bot_token)
-        bot_me = await self.bot.get_me()
-        logger.info(
-            "Admin Control Bot authenticated as @%s (id=%s, locked to ADMIN_ID=%d)",
-            getattr(bot_me, "username", "bot"),
-            getattr(bot_me, "id", "?"),
-            self.config.admin_id,
-        )
+            for acc in self.accounts:
+                me = await verify_userbot_session(
+                    acc.client, account_label=f"Account '{acc.name}' ({acc.key})"
+                )
+                acc.user_id = int(getattr(me, "id", 0))
+                logger.info(
+                    "Userbot [%s] authenticated as %s (id=%s)",
+                    acc.name,
+                    getattr(me, "username", None) or getattr(me, "first_name", "user"),
+                    acc.user_id,
+                )
 
-        for acc in self.accounts:
-            await acc.dispatcher.start()
+            # Warm StringSession entity caches in parallel across all accounts.
+            await self._warm_entity_caches()
 
-        self.instant_forwarder.register()
-        self.auto_reply.register()
-        self.admin_ui.register()
-        self.timed_forwarder.start()
-        await self.admin_ui.handle_startup_version_bump()
+            await self.bot.start(bot_token=self.config.bot_token)
+            bot_me = await self.bot.get_me()
+            logger.info(
+                "Admin Control Bot authenticated as @%s (id=%s, locked to ADMIN_ID=%d)",
+                getattr(bot_me, "username", "bot"),
+                getattr(bot_me, "id", "?"),
+                self.config.admin_id,
+            )
+
+            for acc in self.accounts:
+                await acc.dispatcher.start()
+
+            self.instant_forwarder.register()
+            self.auto_reply.register()
+            self.admin_ui.register()
+            self.timed_forwarder.start()
+            await self.admin_ui.handle_startup_version_bump()
+        except Exception:
+            self.process_lock.release()
+            raise
 
     async def stop(self) -> None:
         logger.info("Shutting down Auto-Forwarder services...")
@@ -228,6 +348,7 @@ class ForwarderApplication:
                 logger.warning("Error disconnecting userbot '%s': %s", acc.name, exc)
 
         self.db.close()
+        self.process_lock.release()
         logger.info("Shutdown complete.")
 
     async def run_forever(self) -> None:
@@ -236,7 +357,6 @@ class ForwarderApplication:
             try:
                 loop.add_signal_handler(sig, self.request_shutdown)
             except (NotImplementedError, RuntimeError):
-                # Windows PowerShell handles Ctrl+C via KeyboardInterrupt cleanly.
                 pass
 
         await self.start()

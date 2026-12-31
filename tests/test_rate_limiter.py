@@ -283,6 +283,36 @@ class TestAdaptiveRateControllerAndDispatcher(unittest.IsolatedAsyncioTestCase):
         finally:
             await dispatcher.stop()
 
+    async def test_rolling_per_minute_cap_and_inter_send_jitter(self) -> None:
+        now = [1000.0]
+        sleeps: list[float] = []
+
+        async def _fake_sleep(seconds: float) -> None:
+            sleeps.append(seconds)
+            now[0] += seconds
+
+        rc = AdaptiveRateController(
+            global_rate=10.0,
+            burst=10,
+            per_chat_min_interval=0.0,
+            per_chat_jitter=0.0,
+            max_sends_per_minute=2,
+            send_jitter_min=0.2,
+            send_jitter_max=0.2,
+            clock=lambda: now[0],
+            sleep=_fake_sleep,
+            rng=lambda a, _b: a,
+        )
+
+        # First two sends succeed immediately with 0.2s jitter each.
+        await rc._acquire_global_token()
+        await rc._acquire_global_token()
+        self.assertEqual(sleeps, [0.2, 0.2])
+
+        # Third send hits the rolling 60s cap (2/min) and sleeps until the oldest ages out.
+        await rc._acquire_global_token()
+        self.assertTrue(any(s >= 59.0 for s in sleeps))
+
 
 if __name__ == "__main__":
     unittest.main()

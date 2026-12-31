@@ -192,6 +192,73 @@ class TestMediaHelpers(unittest.IsolatedAsyncioTestCase):
         await send_prepared_items(sender, -200, [dice_item])
         self.assertIsInstance(sender.send_file.await_args.kwargs["file"], types.InputMediaDice)
 
+    async def test_upload_once_reuses_input_media_handle_across_all_targets(self) -> None:
+        from forwarder.db import Database, EndpointRecord
+        from forwarder.entities import PreparedItem
+        from forwarder.handlers.forwarder import InstantForwarder
+        from forwarder.rate_limiter import AdaptiveRateController, ForwardDispatcher
+        import asyncio
+        import tempfile
+        from pathlib import Path
+
+        doc = types.Document(
+            id=999,
+            access_hash=12345,
+            file_reference=b"ref",
+            date=None,
+            mime_type="video/mp4",
+            size=1024,
+            dc_id=1,
+            attributes=[],
+        )
+
+        async def _call_rpc(req):
+            return types.MessageMediaDocument(document=doc)
+
+        client = AsyncMock(side_effect=_call_rpc)
+        client.upload_file = AsyncMock(
+            return_value=types.InputFile(id=1, parts=1, name="clip.mp4", md5_checksum="")
+        )
+        client.send_file = AsyncMock(return_value=SimpleNamespace(id=501))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Database(Path(tmp) / "u.db")
+            db.connect()
+            rc = AdaptiveRateController(
+                global_rate=100.0,
+                burst=100,
+                per_chat_min_interval=0.0,
+                per_chat_jitter=0.0,
+                max_sends_per_minute=0,
+            )
+            disp = ForwardDispatcher(rc, concurrency=3)
+            await disp.start()
+            try:
+                fwd = InstantForwarder(client, db, disp)
+                item = PreparedItem(
+                    text="Promo video",
+                    entities=(),
+                    media_bytes=b"0123456789",
+                    file_name="clip.mp4",
+                    mime_type="video/mp4",
+                    supports_streaming=True,
+                )
+                targets = [
+                    EndpointRecord(i, -1000 - i, 0, f"G{i}", True) for i in range(1, 6)
+                ]
+                futs = fwd.dispatch_prepared_items([item], targets)
+                await asyncio.gather(*futs)
+
+                # Uploaded ONCE, reused across all 5 target chats!
+                self.assertEqual(client.upload_file.await_count, 1)
+                self.assertEqual(client.await_count, 1)
+                self.assertEqual(client.send_file.await_count, 5)
+                for call in client.send_file.await_args_list:
+                    self.assertIsInstance(call.kwargs["file"], types.InputMediaDocument)
+            finally:
+                await disp.stop()
+                db.close()
+
 
 if __name__ == "__main__":
     unittest.main()

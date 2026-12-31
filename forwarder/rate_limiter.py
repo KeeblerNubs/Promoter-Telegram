@@ -109,10 +109,13 @@ class AdaptiveRateController:
     def __init__(
         self,
         *,
-        global_rate: float = 4.0,
-        burst: int = 6,
-        per_chat_min_interval: float = 1.2,
+        global_rate: float = 1.0,
+        burst: int = 2,
+        per_chat_min_interval: float = 1.5,
         per_chat_jitter: float = 0.25,
+        max_sends_per_minute: int = 30,
+        send_jitter_min: float = 0.0,
+        send_jitter_max: float = 0.0,
         peer_flood_pause_seconds: int = 900,
         clock: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
@@ -123,6 +126,9 @@ class AdaptiveRateController:
         self.burst = max(1, int(burst))
         self.per_chat_min_interval = max(0.0, float(per_chat_min_interval))
         self.per_chat_jitter = max(0.0, float(per_chat_jitter))
+        self.max_sends_per_minute = max(0, int(max_sends_per_minute))
+        self.send_jitter_min = max(0.0, float(send_jitter_min))
+        self.send_jitter_max = max(self.send_jitter_min, float(send_jitter_max))
         self.peer_flood_pause_seconds = max(1, int(peer_flood_pause_seconds))
 
         self._clock = clock
@@ -133,6 +139,8 @@ class AdaptiveRateController:
         self._last_refill: float = self._clock()
         self._consecutive_clean: int = 0
         self._paused_until: float = 0.0
+        # Rolling 60s window enforcing human-safe per-account sends/minute ceiling.
+        self._minute_window: deque[float] = deque()
 
         self._bucket_lock = asyncio.Lock()
         self._chat_locks: dict[int, asyncio.Lock] = {}
@@ -195,15 +203,32 @@ class AdaptiveRateController:
         while True:
             await self.wait_if_paused()
             wait_seconds = 0.0
+            jitter_seconds = 0.0
             async with self._bucket_lock:
                 now = self._clock()
-                self._refill_locked(now)
-                if self._tokens >= 1.0:
-                    self._tokens -= 1.0
-                    return
-                needed = 1.0 - self._tokens
-                wait_seconds = needed / max(self.MIN_GLOBAL_RATE, self.current_rate)
+                # Prune expired timestamps outside the rolling 60-second window.
+                if self.max_sends_per_minute > 0:
+                    cutoff = now - 60.0
+                    while self._minute_window and self._minute_window[0] <= cutoff:
+                        self._minute_window.popleft()
+                    if len(self._minute_window) >= self.max_sends_per_minute:
+                        wait_seconds = max(0.05, 60.0 - (now - self._minute_window[0]))
+
+                if wait_seconds <= 0.0:
+                    self._refill_locked(now)
+                    if self._tokens >= 1.0:
+                        self._tokens -= 1.0
+                        if self.max_sends_per_minute > 0:
+                            self._minute_window.append(now)
+                        if self.send_jitter_max > 0.0:
+                            jitter_seconds = self._rng(self.send_jitter_min, self.send_jitter_max)
+                        break
+                    needed = 1.0 - self._tokens
+                    wait_seconds = needed / max(self.MIN_GLOBAL_RATE, self.current_rate)
             await self._sleep(wait_seconds)
+
+        if jitter_seconds > 0.0:
+            await self._sleep(jitter_seconds)
 
     async def wait_chat_slot(self, chat_id: int) -> None:
         """Wait for per-chat cooldown / minimum interval and a global AIMD token."""

@@ -17,7 +17,7 @@ from telethon.errors import (
     MediaInvalidError,
     MessageNotModifiedError,
 )
-from telethon.tl import types
+from telethon.tl import functions, types
 
 logger = logging.getLogger(__name__)
 
@@ -472,6 +472,79 @@ def _named_bytes_io(data: bytes, file_name: str) -> io.BytesIO:
     return buf
 
 
+async def resolve_account_media_handles(
+    client: Any, items: Sequence[PreparedItem]
+) -> list[PreparedItem]:
+    """Upload binary media ONCE per account via UploadMediaRequest(InputPeerSelf()).
+
+    Produces reusable server-side InputMedia handles (zero Saved Messages clutter, zero DB writes)
+    so broadcasting a video/photo/album to 50+ groups only uploads the file once per account.
+    Falls back cleanly to raw bytes if the client doesn't support UploadMediaRequest.
+    """
+    upload_fn = getattr(client, "upload_file", None)
+    if not callable(upload_fn) or not callable(client):
+        return list(items)
+
+    resolved: list[PreparedItem] = []
+    for item in items:
+        if item.media_bytes is None or item.input_media is not None:
+            resolved.append(item)
+            continue
+        try:
+            input_file = await upload_fn(_named_bytes_io(item.media_bytes, item.file_name))
+            if item.is_photo:
+                uploaded_media: Any = types.InputMediaUploadedPhoto(file=input_file)
+            else:
+                uploaded_media = types.InputMediaUploadedDocument(
+                    file=input_file,
+                    mime_type=item.mime_type or "application/octet-stream",
+                    attributes=list(item.attributes),
+                )
+            server_media = await client(
+                functions.messages.UploadMediaRequest(
+                    peer=types.InputPeerSelf(),
+                    media=uploaded_media,
+                )
+            )
+            if isinstance(server_media, types.MessageMediaPhoto) and getattr(
+                server_media, "photo", None
+            ):
+                handle = utils.get_input_media(server_media.photo)
+            elif isinstance(server_media, types.MessageMediaDocument) and getattr(
+                server_media, "document", None
+            ):
+                handle = utils.get_input_media(
+                    server_media.document,
+                    supports_streaming=item.supports_streaming,
+                )
+            else:
+                handle = utils.get_input_media(server_media)
+
+            resolved.append(
+                PreparedItem(
+                    text=item.text,
+                    entities=item.entities,
+                    media_bytes=None,
+                    file_name=item.file_name,
+                    mime_type=item.mime_type,
+                    attributes=item.attributes,
+                    is_photo=item.is_photo,
+                    voice_note=item.voice_note,
+                    video_note=item.video_note,
+                    supports_streaming=item.supports_streaming,
+                    input_media=handle,
+                )
+            )
+        except Exception as exc:
+            logger.debug(
+                "UploadMediaRequest fallback to direct send_file for %s: %s",
+                item.file_name,
+                exc,
+            )
+            resolved.append(item)
+    return resolved
+
+
 async def send_prepared_items(
     client: Any,
     target_chat_id: int,
@@ -500,14 +573,23 @@ async def send_prepared_items(
         if item.media_bytes is not None:
             album_candidates.append((item, text, entities))
         elif item.input_media is not None:
-            structured_items.append((item, text, entities))
+            # Resolved photo/document InputMedia handles can also be batched as albums!
+            if isinstance(item.input_media, (types.InputMediaPhoto, types.InputMediaDocument)):
+                album_candidates.append((item, text, entities))
+            else:
+                structured_items.append((item, text, entities))
         elif text:
             text_items.append((text, entities))
 
     sent: list[Any] = []
 
+    def _file_payload(it: PreparedItem) -> Any:
+        if it.input_media is not None:
+            return it.input_media
+        return _named_bytes_io(it.media_bytes or b"", it.file_name)
+
     if len(album_candidates) > 1:
-        files = [_named_bytes_io(it.media_bytes or b"", it.file_name) for it, _, _ in album_candidates]
+        files = [_file_payload(it) for it, _, _ in album_candidates]
         captions = [text for _, text, _ in album_candidates]
         entities_list = [list(ents) for _, _, ents in album_candidates]
         supports_stream = any(it.supports_streaming for it, _, _ in album_candidates)
@@ -526,14 +608,14 @@ async def send_prepared_items(
             sent.append(res)
     elif len(album_candidates) == 1:
         it, text, entities = album_candidates[0]
-        file_obj = _named_bytes_io(it.media_bytes or b"", it.file_name)
+        file_obj = _file_payload(it)
         kwargs: dict[str, Any] = {
             "caption": text,
             "formatting_entities": entities or None,
             "reply_to": reply_to_arg,
             "parse_mode": None,
         }
-        if not it.is_photo:
+        if it.input_media is None and not it.is_photo:
             if it.attributes:
                 kwargs["attributes"] = list(it.attributes)
             if it.mime_type:
@@ -544,6 +626,8 @@ async def send_prepared_items(
                 kwargs["video_note"] = True
             if it.supports_streaming:
                 kwargs["supports_streaming"] = True
+        elif it.supports_streaming:
+            kwargs["supports_streaming"] = True
         res = await client.send_file(target_chat_id, file=file_obj, **kwargs)
         if res is not None:
             sent.append(res)

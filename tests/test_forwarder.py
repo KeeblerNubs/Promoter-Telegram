@@ -257,6 +257,30 @@ class TestNonInteractiveAuthVerification(unittest.IsolatedAsyncioTestCase):
         me = await verify_userbot_session(human_client)
         self.assertEqual(me.id, 42)
 
+    def test_process_lock_blocks_duplicate_instance_and_reclaims_stale_pid(self) -> None:
+        from forwarder.main import InstanceLockError, ProcessLock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            lock_path = Path(tmp) / "forwarder.lock"
+
+            # Stale dead PID gets reclaimed cleanly.
+            lock_path.write_text("99999999", encoding="ascii")
+            lock1 = ProcessLock(lock_path)
+            lock1.acquire()
+            try:
+                # Re-acquiring from another lock object while active PID holds it raises.
+                # Simulate another live PID (parent PID) holding the lockfile.
+                import os
+
+                lock_path.write_text(str(os.getppid()), encoding="ascii")
+                lock2 = ProcessLock(lock_path)
+                with self.assertRaises(InstanceLockError):
+                    lock2.acquire()
+            finally:
+                lock_path.write_text(str(os.getpid()), encoding="ascii")
+                lock1.release()
+                self.assertFalse(lock_path.exists())
+
 
 if __name__ == "__main__":
     unittest.main()
