@@ -1,1 +1,24 @@
+# Secrets & runtime state
 .env
+.env.*
+!.env.example
+*.session
+*.session-*
+*.db
+*.db-shm
+*.db-wal
+session.txt
+data/
+logs/
+*.log
+
+# Python & IDE clutter
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.venv/
+venv/
+.DS_Store
+.vscode/
+.idea/

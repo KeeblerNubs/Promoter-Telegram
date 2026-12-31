@@ -1,0 +1,273 @@
+"""Multi-account + Admin Control Bot supervised asyncio lifecycle."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import signal
+from typing import Any
+
+from telethon import TelegramClient
+from telethon.sessions import StringSession
+
+from forwarder import __version__
+from forwarder.config import AccountConfig, Config
+from forwarder.db import Database
+from forwarder.handlers.admin_bot import AdminBotUI
+from forwarder.handlers.auto_reply import AutoReplyHandler
+from forwarder.handlers.forwarder import InstantForwarder
+from forwarder.handlers.timed_forwarder import TimedForwarder
+from forwarder.rate_limiter import AccountRuntime, AdaptiveRateController, ForwardDispatcher
+
+logger = logging.getLogger(__name__)
+
+
+class SessionAuthError(RuntimeError):
+    """Raised when a userbot session is missing, invalid, expired, or belongs to a bot account."""
+
+
+async def verify_userbot_session(userbot: Any, *, account_label: str = "USER_SESSION") -> Any:
+    """Connect and verify a userbot session non-interactively (never prompts stdin)."""
+    await userbot.connect()
+    authorized = await userbot.is_user_authorized()
+    if not authorized:
+        raise SessionAuthError(
+            f"{account_label} is invalid or expired. Refusing to prompt interactively.\n"
+            "Generate a fresh StringSession locally with:\n"
+            "  python scripts/generate_session.py"
+        )
+    me = await userbot.get_me()
+    if me is None:
+        raise SessionAuthError(
+            f"Unable to resolve profile for {account_label}. Regenerate via:\n"
+            "  python scripts/generate_session.py"
+        )
+    if getattr(me, "bot", False):
+        raise SessionAuthError(
+            f"{account_label} belongs to a Telegram bot account, not a human user account.\n"
+            "Generate a personal user StringSession via:\n"
+            "  python scripts/generate_session.py"
+        )
+    return me
+
+
+class ForwarderApplication:
+    """Supervises 1..N isolated userbot clients + 1 Admin Control Bot in a single asyncio loop."""
+
+    def __init__(self, config: Config) -> None:
+        self.config = config
+        self.db = Database(
+            config.db_path,
+            default_interval_seconds=config.default_schedule_interval_seconds,
+        )
+
+        account_configs: list[AccountConfig] = (
+            list(config.accounts)
+            if config.accounts
+            else [
+                AccountConfig(
+                    key="acc_1_main",
+                    name="Main",
+                    api_id=config.api_id,
+                    api_hash=config.api_hash,
+                    session=config.user_session,
+                )
+            ]
+        )
+
+        self.accounts: list[AccountRuntime] = []
+        for acc_cfg in account_configs:
+            client = TelegramClient(
+                StringSession(acc_cfg.session),
+                acc_cfg.api_id,
+                acc_cfg.api_hash,
+                sequential_updates=False,
+            )
+            # Preserve raw formatting entities verbatim (never Markdown-unparse).
+            client.parse_mode = None
+
+            rc = AdaptiveRateController(
+                global_rate=config.global_send_rate,
+                burst=config.global_send_burst,
+                per_chat_min_interval=config.per_chat_min_interval,
+                peer_flood_pause_seconds=config.peer_flood_pause_seconds,
+            )
+            disp = ForwardDispatcher(
+                rc,
+                concurrency=config.dispatch_concurrency,
+                max_flood_retry_seconds=config.max_flood_retry_seconds,
+                max_flood_retries=config.max_flood_retries,
+                max_slowmode_retry_seconds=config.max_slowmode_retry_seconds,
+                max_slowmode_retries=config.max_slowmode_retries,
+                ring_buffer_size=config.loop_ring_size,
+                on_slowmode_learned=self.db.update_chat_slowmode,
+            )
+            self.accounts.append(
+                AccountRuntime(
+                    key=acc_cfg.key,
+                    name=acc_cfg.name,
+                    client=client,
+                    rate_controller=rc,
+                    dispatcher=disp,
+                )
+            )
+
+        self.userbot = self.accounts[0].client
+        self.rate_controller = self.accounts[0].rate_controller
+        self.dispatcher = self.accounts[0].dispatcher
+
+        config.bot_session_path.parent.mkdir(parents=True, exist_ok=True)
+        self.bot = TelegramClient(
+            str(config.bot_session_path),
+            config.api_id,
+            config.api_hash,
+            sequential_updates=False,
+        )
+
+        self.instant_forwarder = InstantForwarder(
+            self.userbot,
+            self.db,
+            self.dispatcher,
+            accounts=self.accounts,
+            album_coalesce_seconds=config.album_coalesce_seconds,
+        )
+        self.timed_forwarder = TimedForwarder(
+            self.userbot,
+            self.db,
+            self.dispatcher,
+            self.instant_forwarder,
+        )
+        self.auto_reply = AutoReplyHandler(
+            self.userbot,
+            self.db,
+            self.dispatcher,
+            self.instant_forwarder,
+            self.timed_forwarder,
+            default_cooldown_seconds=config.auto_reply_cooldown_seconds,
+        )
+        self.admin_ui = AdminBotUI(
+            self.bot,
+            self.userbot,
+            self.db,
+            self.dispatcher,
+            self.timed_forwarder,
+            admin_id=config.admin_id,
+            accounts=self.accounts,
+            album_coalesce_seconds=config.album_coalesce_seconds,
+        )
+        for acc in self.accounts:
+            acc.dispatcher.on_alert = self.admin_ui.send_admin_alert
+
+        self._stop_event = asyncio.Event()
+
+    def request_shutdown(self) -> None:
+        self._stop_event.set()
+
+    async def start(self) -> None:
+        self.db.connect()
+        slowmode_map = self.db.get_chat_slowmode_map()
+        for acc in self.accounts:
+            acc.rate_controller.load_slowmode_map(slowmode_map)
+        logger.info(
+            "Starting Auto-Forwarder & Promo Bot v%s (%d user account(s), SQLite WAL=%s)",
+            __version__,
+            len(self.accounts),
+            self.db.get_journal_mode(),
+        )
+
+        for acc in self.accounts:
+            me = await verify_userbot_session(
+                acc.client, account_label=f"Account '{acc.name}' ({acc.key})"
+            )
+            acc.user_id = int(getattr(me, "id", 0))
+            logger.info(
+                "Userbot [%s] authenticated as %s (id=%s)",
+                acc.name,
+                getattr(me, "username", None) or getattr(me, "first_name", "user"),
+                acc.user_id,
+            )
+
+        await self.bot.start(bot_token=self.config.bot_token)
+        bot_me = await self.bot.get_me()
+        logger.info(
+            "Admin Control Bot authenticated as @%s (id=%s, locked to ADMIN_ID=%d)",
+            getattr(bot_me, "username", "bot"),
+            getattr(bot_me, "id", "?"),
+            self.config.admin_id,
+        )
+
+        for acc in self.accounts:
+            await acc.dispatcher.start()
+
+        self.instant_forwarder.register()
+        self.auto_reply.register()
+        self.admin_ui.register()
+        self.timed_forwarder.start()
+        await self.admin_ui.handle_startup_version_bump()
+
+    async def stop(self) -> None:
+        logger.info("Shutting down Auto-Forwarder services...")
+        self.instant_forwarder.cancel_pending_albums()
+        self.admin_ui.cancel_pending_albums()
+        await self.timed_forwarder.stop()
+
+        for acc in self.accounts:
+            await acc.dispatcher.stop()
+
+        try:
+            if self.bot.is_connected():
+                await self.bot.disconnect()
+        except Exception as exc:
+            logger.warning("Error disconnecting admin bot: %s", exc)
+
+        for acc in self.accounts:
+            try:
+                if acc.client.is_connected():
+                    await acc.client.disconnect()
+            except Exception as exc:
+                logger.warning("Error disconnecting userbot '%s': %s", acc.name, exc)
+
+        self.db.close()
+        logger.info("Shutdown complete.")
+
+    async def run_forever(self) -> None:
+        loop = asyncio.get_running_loop()
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            try:
+                loop.add_signal_handler(sig, self.request_shutdown)
+            except (NotImplementedError, RuntimeError):
+                # Windows PowerShell handles Ctrl+C via KeyboardInterrupt cleanly.
+                pass
+
+        await self.start()
+        client_tasks = [
+            asyncio.create_task(
+                acc.client.run_until_disconnected(), name=f"userbot-{acc.key}"
+            )
+            for acc in self.accounts
+        ]
+        bot_task = asyncio.create_task(
+            self.bot.run_until_disconnected(), name="admin-bot-lifecycle"
+        )
+        stop_task = asyncio.create_task(self._stop_event.wait(), name="shutdown-waiter")
+
+        all_tasks = set(client_tasks) | {bot_task, stop_task}
+        try:
+            done, pending = await asyncio.wait(
+                all_tasks, return_when=asyncio.FIRST_COMPLETED
+            )
+            for task in done:
+                if task is not stop_task:
+                    exc = task.exception()
+                    if exc is not None:
+                        raise exc
+            for task in pending:
+                task.cancel()
+            await asyncio.gather(*pending, return_exceptions=True)
+        finally:
+            await self.stop()
+
+
+async def run_app(config: Config) -> None:
+    app = ForwarderApplication(config)
+    await app.run_forever()

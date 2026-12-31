@@ -1,117 +1,127 @@
-# Promoter Telegram Bot
+# Telegram Auto-Forwarder & Scheduled Promo Bot (4-Account Edition)
 
-Telegram broadcast bot powered by Telethon. It can send one promo message to all chats inside a Telegram folder, with **multi-account broadcasting** (run as many Telegram user accounts as you like in one process).
+Modular, production-grade Telegram Auto-Forwarder & Scheduled Promo Bot built with **Telethon (`>=1.40,<2.0`)**, **SQLite (WAL mode)**, and **asyncio** — designed for **Windows PowerShell** local execution as well as Docker/Linux hosts.
 
-## Features
+Combines the original **4-account + Admin Chat-Box + Telegram Folder** workflow with two selectable forwarding modes (**⚡ Instant Mode** and **⏰ Timed Mode**), **UTF-16 URL whitelist filtering**, and **per-account adaptive AIMD anti-ban rate limiting**.
 
-- Capture promo from direct chat with bot (`/start` flow)
-- Load promo from Saved Messages
-- Send promo to all chats in a selected folder
-- Handles flood waits automatically
-- Supports text + media
-- Supports any number of Telegram user accounts in one run
-- Auto-installs Python dependencies on startup via `run.py`
+---
 
-## Prerequisites
+## Forwarding Modes
 
-- Telegram API ID + API Hash from https://my.telegram.org
-- Bot token from @BotFather
-- Session string(s) for user account(s)
+Select directly from the main Admin Control Panel:
 
-## Generate a Session String
+- **⚡ Instant Mode**: Does **not** store chat-box messages. Any message (or coalesced album) you type, paste, or forward to the bot is forwarded immediately across all 4 accounts to every enabled Target Folder and Target chat/topic.
+- **⏰ Timed Mode**: Saves the **last `X` messages** received in the chat box in memory (RAM ring buffer, configurable `X` from `1` to `50`) and dispatches them across all 4 accounts on your configured **Time Frequency** (`30s`, `15m`, `2h`, `1h30m`, etc.) or on **▶️ Run Now**.
 
-```bash
-python gen_string.py
+---
+
+## End-to-End Pipeline
+
+```text
+                        ┌──────────────────────────────────────────────┐
+                        │   Admin Control Bot (locked to ADMIN_ID)     │
+                        │  • Select Mode: ⚡ Instant  |  ⏰ Timed      │
+                        │  • Direct Chat-Box input (paste / forward)   │
+                        │  • Album coalescing (~0.45s)                 │
+                        │  • Button-first single-active-panel UI       │
+                        └──────────────────────┬───────────────────────┘
+                                               │
+                 ┌─────────────────────────────┴─────────────────────────────┐
+                 ▼                                                           ▼
+   ┌───────────────────────────────┐                           ┌───────────────────────────────┐
+   │  ⚡ INSTANT MODE              │                           │  ⏰ TIMED MODE                │
+   │  • Does NOT store messages    │                           │  • Saves last X msgs in RAM   │
+   │  • Forwards immediately to    │                           │    (user-configurable X 1..50)│
+   │    all targets across 4 accts │                           │  • Sends every <Frequency>    │
+   │  • Also mirrors Live Sources  │                           │    (30s / 15m / 2h / Run Now) │
+   │    (Edit + 100-ID Delete sync)│                           │  • Awaits in-flight futures   │
+   └───────────────┬───────────────┘                           └───────────────┬───────────────┘
+                   └─────────────────────────────┬─────────────────────────────┘
+                                                 ▼
+                 ┌─────────────────────────────────────────────────────────────┐
+                 │  UTF-16 Entity & Media Filter (forwarder/entities.py)       │
+                 │  • Raw message.message + message.entities (parse_mode=None) │
+                 │  • URL Whitelist filter (UTF-16 offset safe)                │
+                 │  • Omits WebPage / Empty / Unsupported media                │
+                 └───────────────────────────────┬─────────────────────────────┘
+                                                 │
+                 Resolve Targets: Enabled Telegram Folders + Explicit Chats/Topics
+                                                 │
+          ┌──────────────────┬───────────────────┼───────────────────┬──────────────────┐
+          ▼                  ▼                   ▼                   ▼                  │
+  ┌───────────────┐  ┌───────────────┐   ┌───────────────┐   ┌───────────────┐          │
+  │  Account 1    │  │  Account 2    │   │  Account 3    │   │  Account 4    │          │
+  │ Isolated AIMD │  │ Isolated AIMD │   │ Isolated AIMD │   │ Isolated AIMD │          │
+  │ Dispatcher    │  │ Dispatcher    │   │ Dispatcher    │   │ Dispatcher    │          │
+  └───────┬───────┘  └───────┬───────┘   └───────┬───────┘   └───────┬───────┘          │
+          ▼                  ▼                   ▼                   ▼                  │
+     Account 1          Account 2           Account 3           Account 4               │
+    Folder/Chats       Folder/Chats        Folder/Chats        Folder/Chats             │
 ```
 
-`gen_string.py` auto-installs dependencies from `requirements.txt` before starting.
+---
 
-You can also prefill credentials with env vars:
+## Project Structure
 
-```bash
-export USER_API_ID="123456"
-export USER_API_HASH="your_hash"
-python gen_string.py
+```text
+.
+├── advanced_forwarder.py          # Windows & Linux entrypoint (UTF-8 console, fail-fast)
+├── forwarder/
+│   ├── __init__.py                # Package version (v1.3.0)
+│   ├── config.py                  # Multi-account .env loader & human duration parser
+│   ├── db.py                      # SQLite WAL persistence, v1->v5 migrations & caches
+│   ├── entities.py                # UTF-16 entity rewriting, URL whitelist & media helpers
+│   ├── rate_limiter.py            # Per-account AccountRuntime, AdaptiveRateController & ForwardDispatcher
+│   ├── telegram_sync.py           # Multi-account dialog, forum topic & Telegram folder sync
+│   ├── main.py                    # Supervised N-userbot + Admin Bot asyncio lifecycle
+│   └── handlers/
+│       ├── admin_bot.py           # Button-first Admin UI (Instant vs Timed mode selector)
+│       ├── forwarder.py           # Multi-account Instant Forwarder, album & edit/delete sync
+│       ├── timed_forwarder.py     # Timed Mode loop with Last-X in-memory buffer
+│       └── auto_reply.py          # Cooldown-protected Auto-Promo reply handler
+├── scripts/
+│   ├── generate_session.py        # Interactive QR Code + Phone/2FA session generator
+│   └── start.ps1                  # Windows PowerShell launcher
+├── tests/                         # Offline unittest suite
+├── Dockerfile                     # Python 3.12-slim image with /app/data volume
+├── requirements.txt
+└── .env.example
 ```
 
-## Configuration
+---
 
-Copy `.env.example` to `.env` and fill values:
+## Windows PowerShell Quick Start (4 Accounts)
 
-```bash
-cp .env.example .env
+1. **Create a virtual environment and install dependencies**:
+   ```powershell
+   python -m venv .venv
+   .\.venv\Scripts\Activate.ps1
+   pip install -r requirements.txt
+   ```
+2. **Generate a session string for each of your 4 Telegram accounts** (QR Code recommended):
+   ```powershell
+   python scripts\generate_session.py
+   ```
+3. **Create `.env` and fill your credentials**:
+   ```powershell
+   Copy-Item .env.example .env
+   notepad .env
+   ```
+   Fill `BOT_TOKEN`, `ADMIN_ID`, default `API_ID`/`API_HASH`, and `ACCOUNT_1_SESSION` through `ACCOUNT_4_SESSION`.
+4. **Start the bot**:
+   ```powershell
+   .\scripts\start.ps1
+   ```
+5. **Configure in Telegram**:
+   - Send `/start` to your Admin Bot (pins `🏠 Menu`).
+   - Tap **🔍 1. Scan Chats & Topics** to scan all forum supergroups (with topics visibly listed), groups, channels, Telegram folders, and group slow-mode cooldowns across all 4 accounts.
+   - Tap **✅ Select Targets (Checkmarks)** to toggle `✅`/`⬜` directly on individual forum topics, groups, channels, or folders.
+   - Toggle **🟢 Master Switch: ON** and pick **⚡ Instant Mode** (forwards immediately, no storage) or **⏰ Timed Mode** (configure **Frequency** and **Keep Last X** in-memory messages).
+   - **Full Media, Special Characters & Animated Emojis**: Photos, videos, GIFs, animated stickers (`.tgs`/`.webm`), voice notes, video notes, documents, polls, contacts, locations, dice, raw special characters, and Telegram Premium animated custom emojis (`MessageEntityCustomEmoji`) are preserved verbatim (`parse_mode = None`).
+   - **Owner Slow-Mode Staggered Resends**: Group slow-mode cooldowns (up to `MAX_SLOWMODE_RETRY_SECONDS=3600s`) are detected/learned per chat and staggered asynchronously so slow-mode groups resend automatically without blocking ready groups or slashing global rate.
+
+## Running Tests
+
+```powershell
+python -m unittest discover -s tests -v
 ```
-
-### Option A: single account
-
-Set:
-- `BOT_TOKEN`
-- `USER_API_ID`
-- `USER_API_HASH`
-- `USER_SESSION_STRING`
-
-### Option B: multiple accounts (recommended for more than one)
-
-Add one numbered block per account. Each variable sits on its own line, so it works directly in `.env`:
-
-```env
-BOT_TOKEN=123456:ABCDEF
-
-ACCOUNT_1_NAME=Main
-ACCOUNT_1_API_ID=111111
-ACCOUNT_1_API_HASH=hash_main
-ACCOUNT_1_SESSION=session_main
-
-ACCOUNT_2_NAME=Backup
-ACCOUNT_2_API_ID=222222
-ACCOUNT_2_API_HASH=hash_backup
-ACCOUNT_2_SESSION=session_backup
-
-ACCOUNT_3_NAME=NewAccount
-ACCOUNT_3_API_ID=333333
-ACCOUNT_3_API_HASH=hash_new
-ACCOUNT_3_SESSION=session_new
-```
-
-Numbering must be consecutive (`ACCOUNT_1_`, `ACCOUNT_2_`, ...). `ACCOUNT_n_NAME` is optional.
-
-Alternative: a single-line JSON list in `USER_ACCOUNTS_JSON` (it must stay on one line). If set, it overrides the `ACCOUNT_n_*` blocks.
-
-```env
-USER_ACCOUNTS_JSON=[{"name":"Main","api_id":111111,"api_hash":"hash1","session":"session1"},{"name":"Backup","api_id":222222,"api_hash":"hash2","session":"session2"}]
-```
-
-### Adding another account
-
-1) Generate a session string for the new account:
-
-```bash
-python gen_string.py
-```
-
-2) Copy the generated string.
-
-3) Add the next numbered block (e.g. `ACCOUNT_4_*`) to `.env`.
-
-4) Restart the bot (see below). Each account is logged in on startup, and `/send <folder>` broadcasts from all of them.
-
-## Run the bot
-
-```bash
-python run.py  # installs requirements.txt, then starts promoter.py
-```
-
-Keep it running in the background with your process manager of choice (systemd, screen, tmux, etc.). Startup prints each account name as it connects.
-
-## Bot commands
-
-- `/start` interactive flow
-- `/setpromo` load latest Saved Messages promo
-- `/testpromo` send current promo to Saved Messages
-- `/send <folder>` send promo to the named folder across all configured accounts
-
-## Notes
-
-- Keep session strings private; they grant account access. Never commit `.env`.
-- Telegram rate limits still apply; the bot uses delays and flood wait retries.
-- Folder names are matched exactly (case-insensitive).
