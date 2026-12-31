@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; script-src 'self'" />
+  <title>Promoter Setup</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header>
+    <h1>Promoter Setup</h1>
+    <nav id="steps">
+      <button data-step="1">1. Requirements</button>
+      <button data-step="2">2. Bot</button>
+      <button data-step="3">3. Accounts</button>
+      <button data-step="4">4. Review &amp; Save</button>
+      <button data-step="5">5. Run</button>
+    </nav>
+  </header>
+
+  <main>
+    <!-- Step 1: Requirements -->
+    <section class="step" data-step="1">
+      <h2>Requirements</h2>
+      <p>This installs the Python packages the bot needs into a <code>.venv</code> folder inside the project. It needs Python 3.10 or newer on this computer.</p>
+      <div class="row">
+        <button id="btn-check">Check status</button>
+        <button id="btn-python" class="primary">Install Python packages</button>
+      </div>
+      <p id="status-line" class="muted"></p>
+      <pre id="setup-log" class="log"></pre>
+      <div class="nav-buttons"><span></span><button class="next" data-goto="2">Next &rarr;</button></div>
+    </section>
+
+    <!-- Step 2: Bot -->
+    <section class="step" data-step="2" hidden>
+      <h2>Admin bot</h2>
+      <p>Create a bot with <b>@BotFather</b> in Telegram, then paste its token here. Your admin ID is your own numeric Telegram user ID (ask <b>@userinfobot</b> if you don't know it).</p>
+      <label>Bot token
+        <input id="bot-token" type="password" autocomplete="off" spellcheck="false" placeholder="123456:ABC-..." />
+      </label>
+      <div class="row">
+        <button id="btn-token">Check token</button>
+        <span id="token-result" class="muted"></span>
+      </div>
+      <label>Admin Telegram user ID
+        <input id="admin-id" type="text" inputmode="numeric" placeholder="e.g. 8528036371" />
+      </label>
+      <div class="nav-buttons">
+        <button data-goto="1">&larr; Back</button>
+        <button class="next" data-goto="3">Next &rarr;</button>
+      </div>
+    </section>
+
+    <!-- Step 3: Accounts -->
+    <section class="step" data-step="3" hidden>
+      <h2>Telegram accounts</h2>
+      <p>Add up to 4 accounts. For each one, get an <b>API ID</b> and <b>API hash</b> from <a href="#" data-external="https://my.telegram.org">my.telegram.org</a>, then log the account in.</p>
+      <div id="accounts"></div>
+      <div class="nav-buttons">
+        <button data-goto="2">&larr; Back</button>
+        <button class="next" data-goto="4">Next &rarr;</button>
+      </div>
+    </section>
+
+    <!-- Step 4: Review -->
+    <section class="step" data-step="4" hidden>
+      <h2>Review &amp; save</h2>
+      <div id="summary" class="summary"></div>
+      <div id="problems" class="problems" hidden></div>
+      <p class="muted">Saving writes <code>.env</code> in the project folder. Any existing <code>.env</code> is kept as <code>.env.bak</code>. The file contains secrets, so don't share it.</p>
+      <div class="row">
+        <button id="btn-save" class="primary">Save settings</button>
+        <span id="save-result" class="muted"></span>
+      </div>
+      <div class="nav-buttons">
+        <button data-goto="3">&larr; Back</button>
+        <button class="next" data-goto="5">Next &rarr;</button>
+      </div>
+    </section>
+
+    <!-- Step 5: Run -->
+    <section class="step" data-step="5" hidden>
+      <h2>Run the bot</h2>
+      <p>Start the bot, then send <code>/start</code> to your admin bot in Telegram and follow the README steps to pick your chats and turn the master switch on.</p>
+      <div class="row">
+        <button id="btn-start" class="primary">Start bot</button>
+        <button id="btn-stop">Stop bot</button>
+        <span id="bot-state" class="muted">Stopped</span>
+        <button id="btn-folder">Open project folder</button>
+      </div>
+      <pre id="bot-log" class="log tall"></pre>
+      <div class="nav-buttons"><button data-goto="4">&larr; Back</button><span></span></div>
+    </section>
+  </main>
+
+  <!-- Login dialog for one account -->
+  <dialog id="login-dialog">
+    <form method="dialog" class="dialog-head"><h3 id="login-title">Log in</h3><button id="login-close" value="close">Close</button></form>
+    <div class="login-body">
+      <div class="login-method">
+        <label><input type="radio" name="method" value="qr" checked /> QR code (recommended)</label>
+        <label><input type="radio" name="method" value="phone" /> Phone number + code</label>
+      </div>
+      <div id="login-qr" hidden>
+        <p>In Telegram: Settings &rarr; Devices &rarr; Link Desktop Device, then scan this code.</p>
+        <canvas id="qr-canvas"></canvas>
+        <p class="muted">The code refreshes automatically if it expires.</p>
+      </div>
+      <div id="login-input" hidden>
+        <label id="input-label"></label>
+        <div class="row">
+          <input id="input-value" type="text" autocomplete="off" />
+          <button id="input-submit" class="primary">Send</button>
+        </div>
+      </div>
+      <p id="login-msg" class="muted"></p>
+      <div class="row">
+        <button id="btn-login-start" class="primary">Start login</button>
+        <button id="btn-login-cancel">Cancel</button>
+      </div>
+      <pre id="login-log" class="log small"></pre>
+    </div>
+  </dialog>
+
+  <script src="../node_modules/qrcode/build/qrcode.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
