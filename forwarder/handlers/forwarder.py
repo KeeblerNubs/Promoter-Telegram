@@ -86,18 +86,20 @@ class InstantForwarder:
         if self._registered:
             return
         for acc in self.accounts:
-            acc.client.add_event_handler(
-                lambda ev, k=acc.key: self.on_new_message(ev, account_key=k),
-                events.NewMessage(),
-            )
-            acc.client.add_event_handler(
-                lambda ev, k=acc.key: self.on_message_edited(ev, account_key=k),
-                events.MessageEdited(),
-            )
-            acc.client.add_event_handler(
-                lambda ev, k=acc.key: self.on_message_deleted(ev, account_key=k),
-                events.MessageDeleted(),
-            )
+            key = acc.key
+
+            async def _on_new(ev: Any, k: str = key) -> None:
+                await self.on_new_message(ev, account_key=k)
+
+            async def _on_edit(ev: Any, k: str = key) -> None:
+                await self.on_message_edited(ev, account_key=k)
+
+            async def _on_del(ev: Any, k: str = key) -> None:
+                await self.on_message_deleted(ev, account_key=k)
+
+            acc.client.add_event_handler(_on_new, events.NewMessage())
+            acc.client.add_event_handler(_on_edit, events.MessageEdited())
+            acc.client.add_event_handler(_on_del, events.MessageDeleted())
         self._registered = True
         logger.info(
             "InstantForwarder registered on %d account(s) (album coalesce=%.2fs).",
@@ -393,8 +395,11 @@ class InstantForwarder:
                     downloaded_cache["files"] = blobs
                 return downloaded_cache["files"]
 
-        for target in targets:
-            dest_account = self._resolve_target_account(target, source_account.key)
+        for target, dest_account, stagger_offset in self._order_and_stagger_targets(
+            targets, source_account.key
+        ):
+            if dest_account.rate_controller.is_circuit_breaker_open:
+                continue
             if (
                 dest_account.key == source_account.key
                 and target.chat_id == source_chat_id
@@ -454,6 +459,8 @@ class InstantForwarder:
                 chat_id=target.chat_id,
                 action=_send_group,
                 description=f"[{dest_account.name}] album {source_chat_id} ({len(ordered)} items) -> {target.chat_id}",
+                stagger_offset=stagger_offset,
+                defer_on_cooldown=True,
                 outcome=outcome,
             )
             futures.append(fut)
@@ -496,6 +503,21 @@ class InstantForwarder:
             targets, self._primary.key
         ):
             if dest_account.rate_controller.is_circuit_breaker_open:
+                if outcomes is not None:
+                    rem = int(dest_account.rate_controller.pause_remaining_seconds)
+                    outcomes.append(
+                        DeliveryOutcome(
+                            account_name=dest_account.name,
+                            chat_id=target.chat_id,
+                            topic_id=target.topic_id,
+                            target_title=target.display_name,
+                            status="skipped",
+                            reason=f"Account paused by PeerFlood circuit breaker ({rem}s remaining)",
+                        )
+                    )
+                    done_fut: asyncio.Future[Any] = asyncio.get_running_loop().create_future()
+                    done_fut.set_result(None)
+                    futures.append(done_fut)
                 continue
 
             async def _send_prepared(

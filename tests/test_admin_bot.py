@@ -182,6 +182,86 @@ class TestAdminBotUI(unittest.IsolatedAsyncioTestCase):
         await self.ui.on_callback(cb_toggle)
         self.assertEqual(self.db.list_targets(enabled_only=True), [])
 
+    async def test_callback_data_under_64_bytes_for_emoji_folders_and_long_whitelist_urls(self) -> None:
+        from forwarder.db import FolderChatRecord
+
+        def _btn_data(btn):
+            d = getattr(btn, "data", None)
+            if d is not None:
+                return d
+            return getattr(getattr(btn, "type", None), "data", b"")
+
+        emoji_folder = "🔥🚀💎 VIP Crypto Promo Channels Ultra Long Folder Name 2026 🎯"
+        long_url = "https://sub.very-long-domain-name-for-promos.example.com/promo/campaign/1234567890"
+
+        self.db.replace_account_folders(
+            "acc_1", [FolderChatRecord("acc_1", emoji_folder, -1001, "Alpha_Group_*1*")]
+        )
+        self.db.add_whitelist_pattern(long_url)
+
+        _, folder_btns = self.ui.render_folder_picker()
+        for row in folder_btns:
+            for btn in row:
+                self.assertLessEqual(len(_btn_data(btn)), 64)
+
+        # Toggle emoji folder via index callback -> enabled cleanly in SQLite!
+        folder_cb_data = _btn_data(folder_btns[0][0])
+        cb_f = SimpleNamespace(
+            sender_id=12345,
+            data=folder_cb_data,
+            message_id=102,
+            answer=AsyncMock(),
+            edit=AsyncMock(),
+        )
+        await self.ui.on_callback(cb_f)
+        self.assertEqual(self.db.list_target_folders(enabled_only=True), [emoji_folder])
+
+        _, wl_btns = self.ui.render_url_whitelist()
+        for row in wl_btns:
+            for btn in row:
+                self.assertLessEqual(len(_btn_data(btn)), 64)
+
+        # Delete long whitelist entry via row ID callback -> removed cleanly!
+        del_cb_data = next(
+            _btn_data(btn)
+            for row in wl_btns
+            for btn in row
+            if _btn_data(btn).startswith(b"whitelist:del:")
+        )
+        cb_w = SimpleNamespace(
+            sender_id=12345,
+            data=del_cb_data,
+            message_id=102,
+            answer=AsyncMock(),
+            edit=AsyncMock(),
+        )
+        await self.ui.on_callback(cb_w)
+        self.assertEqual(self.db.list_whitelist_patterns(), [])
+
+    async def test_run_now_preserves_confirmation_panel_without_overwriting(self) -> None:
+        from forwarder.entities import PreparedItem
+
+        self.db.set_bool("master_enabled", True)
+        self.db.set_forwarding_mode("timed")
+        self.db.add_target(-200, 0, "Target")
+        self.timed.remember_message([PreparedItem(text="Scheduled Promo", entities=())], "Scheduled Promo")
+        self.timed.on_report = self.ui.report_broadcast_completion
+        self.userbot.send_message = AsyncMock(return_value=SimpleNamespace(id=777))
+
+        cb_run = SimpleNamespace(
+            sender_id=12345,
+            data=b"timed:run_now",
+            message_id=102,
+            answer=AsyncMock(),
+            edit=AsyncMock(),
+        )
+        await self.ui.on_callback(cb_run)
+
+        # Confirmation panel rendered by on_report must NOT be overwritten by timed settings!
+        cb_run.edit.assert_not_awaited()
+        sent_texts = [call.args[1] for call in self.bot.send_message.await_args_list]
+        self.assertTrue(any("All Targets Confirmed" in t for t in sent_texts))
+
     async def test_start_pins_menu_and_prompt_flows_clean_transient_messages(self) -> None:
         # /start pins persistent keyboard and deletes /start message.
         await self.ui.on_message(

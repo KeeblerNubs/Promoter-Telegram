@@ -48,6 +48,24 @@ CATEGORY_LABELS = {
 }
 
 
+def _esc_md(text: str) -> str:
+    """Escape characters that break Telethon Markdown spans in dynamic titles/previews."""
+    return (
+        str(text)
+        .replace("\\", "\\\\")
+        .replace("*", "\\*")
+        .replace("_", "\\_")
+        .replace("`", "'")
+        .replace("[", "(")
+        .replace("]", ")")
+    )
+
+
+def _esc_code(text: str) -> str:
+    """Sanitize dynamic text inside Markdown inline `code` spans."""
+    return str(text).replace("`", "'")
+
+
 def build_persistent_menu_keyboard() -> ReplyKeyboardMarkup:
     """Build a version-safe persistent ReplyKeyboardMarkup across Telethon 1.40..1.46+."""
     btn = Button.text(MENU_BUTTON_TEXT, resize=True, persistent=True)
@@ -322,22 +340,22 @@ class AdminBotUI:
                 f"✅ **Forward Complete — All Targets Confirmed**\n"
                 f"Every target forward was pushed out successfully across **{len(self.accounts)}** account(s).\n\n"
                 f"`{report.progress_bar}` Successful (**{report.sent}/{report.total}**)\n"
-                f"• Mode: **{report.mode_label}** | Duration: `{report.elapsed_seconds:.1f}s`\n"
-                f"• Preview: `{report.preview}`"
+                f"• Mode: **{_esc_md(report.mode_label)}** | Duration: `{report.elapsed_seconds:.1f}s`\n"
+                f"• Preview: `{_esc_code(report.preview)}`"
             )
             buttons = [[Button.inline("⬅️ Back", b"menu:main")]]
             await self._render_to_panel(text, buttons)
             return
 
         # Partial / failed / staggered delivery -> report summary + attach compiled .log file!
-        log_display = str(report.log_file_path) if report.log_file_path else "logs/"
+        log_display = _esc_code(str(report.log_file_path)) if report.log_file_path else "logs/"
         text = (
             f"⚠️ **Forward Finished with Exceptions — Log Compiled**\n"
             f"Not all targets completed immediately; a detailed `.log` report was compiled.\n\n"
             f"`{report.progress_bar}` Successful (**{report.sent}/{report.total}**)\n"
             f"• ✅ Sent: **{report.sent}** | ⏳ Staggered: **{report.staggered}** | "
             f"❌ Failed/Skipped: **{report.failed + report.skipped}**\n"
-            f"• Mode: **{report.mode_label}** | Duration: `{report.elapsed_seconds:.1f}s`\n"
+            f"• Mode: **{_esc_md(report.mode_label)}** | Duration: `{report.elapsed_seconds:.1f}s`\n"
             f"• 📄 Log file: `{log_display}`"
         )
         buttons = [[Button.inline("⬅️ Back", b"menu:main")]]
@@ -656,8 +674,10 @@ class AdminBotUI:
         if data == "timed:run_now":
             await self._safe_answer(event, "Running timed cycle...")
             res = await self.timed_forwarder.run_now()
-            text, buttons = self.render_timed_settings(notice=f"▶️ {res.status_summary}")
-            await self._render_to_panel(text, buttons, event=event)
+            # If on_report already rendered the confirmation / failure log panel, keep it visible!
+            if res.report is None or self.timed_forwarder.on_report is None:
+                text, buttons = self.render_timed_settings(notice=f"▶️ {_esc_md(res.status_summary)}")
+                await self._render_to_panel(text, buttons, event=event)
             return
 
         if data == "timed:toggle_edit_sync":
@@ -748,14 +768,19 @@ class AdminBotUI:
             return
 
         if data.startswith("toggle_folder:"):
-            folder_name = data[len("toggle_folder:") :]
+            raw_key = data[len("toggle_folder:") :]
+            synced_folders = self.db.list_synced_folder_names()
+            if raw_key.isdigit() and int(raw_key) < len(synced_folders):
+                folder_name = synced_folders[int(raw_key)]
+            else:
+                folder_name = raw_key
             active = {f.lower() for f in self.db.list_target_folders(enabled_only=True)}
             if folder_name.lower() in active:
                 self.db.remove_target_folder(folder_name)
-                notice = f"⬜ Unselected Target Folder `{folder_name}`."
+                notice = f"⬜ Unselected Target Folder `{_esc_code(folder_name)}`."
             else:
                 self.db.add_target_folder(folder_name)
-                notice = f"✅ Selected Target Folder `{folder_name}` across all accounts."
+                notice = f"✅ Selected Target Folder `{_esc_code(folder_name)}` across all accounts."
             text, buttons = self.render_folder_picker(notice=notice)
             await self._render_to_panel(text, buttons, event=event)
             return
@@ -886,9 +911,14 @@ class AdminBotUI:
             return
 
         if data.startswith("whitelist:del:"):
-            pat = data[len("whitelist:del:") :]
-            self.db.remove_whitelist_pattern(pat)
-            text, buttons = self.render_url_whitelist(notice=f"🗑️ Removed `{pat}`.")
+            raw_ref = data[len("whitelist:del:") :]
+            removed_pat = (
+                self.db.remove_whitelist_by_id(int(raw_ref))
+                if raw_ref.isdigit()
+                else (raw_ref if self.db.remove_whitelist_pattern(raw_ref) else None)
+            )
+            notice = f"🗑️ Removed `{_esc_code(removed_pat or raw_ref)}`."
+            text, buttons = self.render_url_whitelist(notice=notice)
             await self._render_to_panel(text, buttons, event=event)
             return
 
@@ -987,13 +1017,14 @@ class AdminBotUI:
             lines.append("")
             lines.append("**Discovered Forum Topics:**")
             for forum_title, topic_labels in summary.forum_topic_previews[:8]:
+                safe_forum = _esc_md(forum_title)
                 if topic_labels:
-                    preview_topics = ", ".join(topic_labels[:6])
+                    preview_topics = ", ".join(_esc_md(lbl) for lbl in topic_labels[:6])
                     if len(topic_labels) > 6:
                         preview_topics += f" (+{len(topic_labels) - 6} more)"
-                    lines.append(f"• 🧵 **{forum_title}**: {preview_topics}")
+                    lines.append(f"• 🧵 **{safe_forum}**: {preview_topics}")
                 else:
-                    lines.append(f"• 🧵 **{forum_title}**: _(no topics returned)_")
+                    lines.append(f"• 🧵 **{safe_forum}**: _(no topics returned)_")
             if len(summary.forum_topic_previews) > 8:
                 lines.append(f"… and {len(summary.forum_topic_previews) - 8} more forum(s)")
 
@@ -1046,6 +1077,8 @@ class AdminBotUI:
             ]
         ]
 
+        acc_names = {acc.key: acc.name for acc in self.accounts}
+        show_acc = len(self.accounts) > 1
         for item in page_items:
             mark = "✅" if item.selected else "⬜"
             if item.chat_type in ("forum_topic", "forum"):
@@ -1055,7 +1088,12 @@ class AdminBotUI:
             else:
                 icon = "👥"
             cd_badge = f" [⏱️{format_duration(item.slowmode_seconds)}]" if item.slowmode_seconds > 0 else ""
-            label = f"{mark} {icon} {item.title[:30]}{cd_badge}"
+            acc_badge = (
+                f" ({acc_names[item.account_key][:8]})"
+                if show_acc and item.account_key in acc_names
+                else ""
+            )
+            label = f"{mark} {icon} {item.title[:26]}{acc_badge}{cd_badge}"
             cb = f"chk:tog:{category}:{page}:{item.chat_id}:{item.topic_id}".encode()
             buttons.append([Button.inline(label, cb)])
 
@@ -1230,7 +1268,7 @@ class AdminBotUI:
             lines.extend(["", notice])
 
         buttons: list[list[Any]] = []
-        for fname in synced_folders[:12]:
+        for idx, fname in enumerate(synced_folders[:12]):
             entries = self.db.list_folder_chats(fname)
             acct_count = len({e.account_key for e in entries})
             mark = "✅" if fname.lower() in enabled_set else "⬜"
@@ -1238,7 +1276,7 @@ class AdminBotUI:
                 [
                     Button.inline(
                         f"{mark} 📁 {fname[:24]} ({len(entries)} chats / {acct_count} accts)",
-                        f"toggle_folder:{fname[:45]}".encode(),
+                        f"toggle_folder:{idx}".encode(),
                     )
                 ]
             )
@@ -1375,15 +1413,15 @@ class AdminBotUI:
 
     def render_url_whitelist(self, *, notice: str = "") -> tuple[str, list[list[Any]]]:
         enabled = self.db.is_url_whitelist_enabled()
-        patterns = self.db.list_whitelist_patterns()
+        entries = self.db.list_whitelist_entries()
         lines = [
             "🛡️ **4. URL Whitelist**",
             "Strip non-whitelisted links while preserving UTF-16 message formatting entities.",
             "",
-            f"• Filter: **{'ON' if enabled else 'OFF'}** | Allowed Patterns: **{len(patterns)}**",
+            f"• Filter: **{'ON' if enabled else 'OFF'}** | Allowed Patterns: **{len(entries)}**",
         ]
-        for pat in patterns[:12]:
-            lines.append(f"• `{pat}`")
+        for _, pat in entries[:12]:
+            lines.append(f"• `{_esc_code(pat)}`")
         if notice:
             lines.extend(["", notice])
 
@@ -1395,9 +1433,9 @@ class AdminBotUI:
                 Button.inline("➕ Add Pattern", b"whitelist:add"),
             ]
         ]
-        for pat in patterns[:6]:
+        for entry_id, pat in entries[:6]:
             buttons.append(
-                [Button.inline(f"🗑️ {pat[:28]}", f"whitelist:del:{pat[:45]}".encode())]
+                [Button.inline(f"🗑️ {pat[:28]}", f"whitelist:del:{entry_id}".encode())]
             )
         buttons.append([Button.inline("⬅️ Back", b"menu:main")])
         return "\n".join(lines), buttons

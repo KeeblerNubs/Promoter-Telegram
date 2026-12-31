@@ -49,10 +49,12 @@ class AutoReplyHandler:
         if self._registered:
             return
         for acc in self.forwarder.accounts:
-            acc.client.add_event_handler(
-                lambda ev, k=acc.key: self.on_incoming_message(ev, account_key=k),
-                events.NewMessage(incoming=True),
-            )
+            key = acc.key
+
+            async def _on_incoming(ev: Any, k: str = key) -> None:
+                await self.on_incoming_message(ev, account_key=k)
+
+            acc.client.add_event_handler(_on_incoming, events.NewMessage(incoming=True))
         self._registered = True
         logger.info(
             "AutoReplyHandler (Auto-Promo) registered on %d account(s).",

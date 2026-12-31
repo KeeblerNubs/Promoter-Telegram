@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from dataclasses import dataclass
 from typing import Any, Sequence
 
 from telethon import utils
+from telethon.errors import FloodWaitError
 from telethon.tl import functions, types
 
 from forwarder.db import (
@@ -98,23 +100,14 @@ async def fetch_forum_topics(userbot: Any, chat_id: int, limit: int = 100) -> li
 
 
 async def fetch_chat_slowmode_seconds(userbot: Any, chat_id: int, entity: Any) -> int:
-    """Safely detect owner-configured slowmode_seconds for a supergroup/forum."""
-    # Check if already present directly on entity (e.g. cached/mocked).
+    """Read owner slowmode_seconds directly from dialog entity if present.
+
+    Avoids issuing unpaced GetFullChannelRequest per supergroup during scan (which can
+    trigger FloodWaitError on accounts with 100+ groups); live slow-mode timers are
+    auto-learned from SlowModeWaitError and persisted in SQLite.
+    """
     direct = getattr(entity, "slowmode_seconds", None)
-    if isinstance(direct, int) and direct > 0:
-        return direct
-
-    if not isinstance(entity, types.Channel) or not getattr(entity, "megagroup", False):
-        return 0
-
-    try:
-        peer = await userbot.get_input_entity(chat_id)
-        full = await userbot(functions.channels.GetFullChannelRequest(channel=peer))
-        full_chat = getattr(full, "full_chat", None)
-        val = getattr(full_chat, "slowmode_seconds", None)
-        return int(val) if isinstance(val, int) and val > 0 else 0
-    except Exception:
-        return 0
+    return int(direct) if isinstance(direct, int) and direct > 0 else 0
 
 
 async def fetch_account_folders(
@@ -221,13 +214,23 @@ async def sync_dialogs_and_topics(
 
     total_topics = 0
     forum_previews: list[tuple[str, tuple[str, ...]]] = []
-    for chat_id, title in forum_entries:
+    for idx, (chat_id, title) in enumerate(forum_entries):
+        if idx > 0:
+            await asyncio.sleep(0.2)
         try:
             topics = await fetch_forum_topics(userbot, chat_id)
             db.replace_forum_topics(chat_id, topics)
             total_topics += len(topics)
             topic_labels = tuple(f"#{t.topic_id} {t.title}" for t in topics)
             forum_previews.append((title, topic_labels))
+        except FloodWaitError as fw:
+            logger.warning(
+                "FloodWait (%ss) while scanning forum topics for %s; skipping remaining topic fetch.",
+                getattr(fw, "seconds", "?"),
+                title,
+            )
+            forum_previews.append((title, ()))
+            break
         except Exception as exc:
             logger.warning("Failed to scan forum topics for chat %s: %s", chat_id, exc)
             forum_previews.append((title, ()))

@@ -1385,6 +1385,26 @@ class Database:
             self._whitelist_cache = None
             return cur.rowcount > 0
 
+    def remove_whitelist_by_id(self, entry_id: int) -> str | None:
+        with self._lock:
+            row = self.conn.execute(
+                "SELECT pattern FROM url_whitelist WHERE id = ?", (int(entry_id),)
+            ).fetchone()
+            if not row:
+                return None
+            pattern = str(row["pattern"])
+            self.conn.execute("DELETE FROM url_whitelist WHERE id = ?", (int(entry_id),))
+            self.conn.commit()
+            self._whitelist_cache = None
+            return pattern
+
+    def list_whitelist_entries(self) -> list[tuple[int, str]]:
+        with self._lock:
+            rows = self.conn.execute(
+                "SELECT id, pattern FROM url_whitelist ORDER BY pattern ASC"
+            ).fetchall()
+            return [(int(r["id"]), str(r["pattern"])) for r in rows]
+
     def list_whitelist_patterns(self) -> list[str]:
         with self._lock:
             if self._whitelist_cache is None:
