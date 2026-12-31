@@ -28,7 +28,9 @@ def validate_required_env() -> None:
 
     single_account_keys = ["USER_API_ID", "USER_API_HASH", "USER_SESSION_STRING"]
     single_account_ready = all(os.getenv(k, "").strip() for k in single_account_keys)
-    account_config_ready = bool(accounts_json) or single_account_ready
+    numbered_account_keys = ["ACCOUNT_1_API_ID", "ACCOUNT_1_API_HASH", "ACCOUNT_1_SESSION"]
+    numbered_account_ready = all(os.getenv(k, "").strip() for k in numbered_account_keys)
+    account_config_ready = bool(accounts_json) or numbered_account_ready or single_account_ready
 
     if bot_token and account_config_ready:
         return
@@ -38,9 +40,9 @@ def validate_required_env() -> None:
         lines.append("   - BOT_TOKEN is required.")
     if not account_config_ready:
         lines.append(
-            "   - Provide USER_ACCOUNTS_JSON or all of USER_API_ID/USER_API_HASH/USER_SESSION_STRING."
+            "   - Provide ACCOUNT_1_*/ACCOUNT_2_*... (or USER_ACCOUNTS_JSON, or USER_API_ID/USER_API_HASH/USER_SESSION_STRING)."
         )
-    lines.append("   - See .env.example and create .env in /app before starting the container.")
+    lines.append("   - See .env.example and create .env in this folder first.")
     raise SystemExit("\n".join(lines))
 
 
