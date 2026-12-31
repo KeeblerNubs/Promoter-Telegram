@@ -1,8 +1,0 @@
-services:
-  promoter:
-    build: .
-    container_name: promoter-telegram
-    restart: unless-stopped
-    env_file:
-      - .env
-    command: python run.py

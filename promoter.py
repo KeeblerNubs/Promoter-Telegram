@@ -46,8 +46,30 @@ def parse_int(value, field_name: str) -> int:
         raise SystemExit(f"❌ {field_name} must be an integer, got: {value!r}") from exc
 
 
+def load_numbered_accounts() -> List[dict]:
+    """Read ACCOUNT_1_*, ACCOUNT_2_*, ... one variable per line (works in .env)."""
+    accounts: List[dict] = []
+    idx = 1
+    while any(os.getenv(f"ACCOUNT_{idx}_{field}", "").strip() for field in ("API_ID", "API_HASH", "SESSION")):
+        name = os.getenv(f"ACCOUNT_{idx}_NAME", "").strip() or f"Account {idx}"
+        api_id = parse_int(os.getenv(f"ACCOUNT_{idx}_API_ID", "0"), f"ACCOUNT_{idx}_API_ID")
+        api_hash = os.getenv(f"ACCOUNT_{idx}_API_HASH", "").strip()
+        session = os.getenv(f"ACCOUNT_{idx}_SESSION", "").strip()
+        if not api_id or not api_hash or not session:
+            raise SystemExit(
+                f"❌ Account '{name}' (ACCOUNT_{idx}_*) must set API_ID, API_HASH, and SESSION."
+            )
+        accounts.append({"name": name, "api_id": api_id, "api_hash": api_hash, "session": session})
+        idx += 1
+    return accounts
+
+
 def load_accounts() -> List[dict]:
     accounts_json = os.getenv("USER_ACCOUNTS_JSON", "").strip()
+
+    numbered = load_numbered_accounts()
+    if numbered and not accounts_json:
+        return numbered
 
     if accounts_json:
         try:
