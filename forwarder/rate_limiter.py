@@ -335,6 +335,7 @@ class _DispatchJob:
     flood_retries: int = field(default=0, compare=False)
     slowmode_retries: int = field(default=0, compare=False)
     defer_on_cooldown: bool = field(default=False, compare=False)
+    outcome: Any | None = field(default=None, compare=False)
     is_sentinel: bool = field(default=False, compare=False)
 
 
@@ -464,6 +465,7 @@ class ForwardDispatcher:
         description: str = "",
         stagger_offset: float = 0.0,
         defer_on_cooldown: bool = False,
+        outcome: Any | None = None,
     ) -> asyncio.Future[Any]:
         """Enqueue an outbound job; automatically staggers onto a timer if chat is in cooldown."""
         loop = asyncio.get_running_loop()
@@ -482,6 +484,7 @@ class ForwardDispatcher:
             description=description,
             future=future,
             defer_on_cooldown=defer_on_cooldown,
+            outcome=outcome,
         )
 
         # If this chat is already under an owner slow-mode cooldown, stagger cleanly without blocking workers.
@@ -490,8 +493,9 @@ class ForwardDispatcher:
         if cooldown_left >= self.STAGGER_DEFER_THRESHOLD_SECONDS or stagger_offset > 0.0:
             self.stats.staggered_resends += 1
             if defer_on_cooldown and total_delay >= self.STAGGER_DEFER_THRESHOLD_SECONDS:
-                # Resolve wave future immediately so other ready groups aren't stalled,
-                # while the staggered resend fires in the background when cooldown expires!
+                if outcome is not None:
+                    outcome.status = "staggered"
+                    outcome.reason = f"Deferred {int(round(total_delay))}s on group cooldown"
                 bg_future: asyncio.Future[Any] = loop.create_future()
                 job.future = bg_future
                 self._schedule_staggered_for_chat(job, total_delay)
@@ -620,6 +624,9 @@ class ForwardDispatcher:
                     self._schedule_requeue(job, delay)
                     return
                 self.stats.failed += 1
+                if job.outcome is not None:
+                    job.outcome.status = "failed"
+                    job.outcome.reason = f"FloodWaitError ({wait_s}s) exceeded retry budget"
                 if not job.future.done():
                     job.future.set_result(None)
                 return
@@ -640,12 +647,14 @@ class ForwardDispatcher:
                 ):
                     job.slowmode_retries += 1
                     self.stats.staggered_resends += 1
-                    # Spread simultaneous slow-mode retries slightly by active staggered count.
                     spread = self.pending_staggered_count * 0.75
                     if (
                         job.defer_on_cooldown
                         and delay >= self.STAGGER_DEFER_THRESHOLD_SECONDS
                     ):
+                        if job.outcome is not None:
+                            job.outcome.status = "staggered"
+                            job.outcome.reason = f"SlowModeWaitError ({wait_s}s) — staggered resend"
                         orig_future = job.future
                         job.future = asyncio.get_running_loop().create_future()
                         self._schedule_staggered_for_chat(job, delay + spread)
@@ -655,6 +664,9 @@ class ForwardDispatcher:
                     self._schedule_staggered_for_chat(job, delay + spread)
                     return
                 self.stats.failed += 1
+                if job.outcome is not None:
+                    job.outcome.status = "failed"
+                    job.outcome.reason = f"SlowModeWaitError ({wait_s}s) exceeded retry budget"
                 if not job.future.done():
                     job.future.set_result(None)
                 return
@@ -663,6 +675,9 @@ class ForwardDispatcher:
                 self.stats.peer_floods += 1
                 self.stats.failed += 1
                 pause_s = self.rate_controller.on_peer_flood()
+                if job.outcome is not None:
+                    job.outcome.status = "failed"
+                    job.outcome.reason = f"PeerFloodError (account paused {int(pause_s)}s)"
                 alert_text = (
                     "⚠️ **Account Safety Circuit Breaker Triggered**\n\n"
                     f"Telegram returned `PeerFloodError` while running `{job.description}` "
@@ -676,6 +691,9 @@ class ForwardDispatcher:
 
             except PERMANENT_SEND_ERRORS as exc:
                 self.stats.skipped_permanent += 1
+                if job.outcome is not None:
+                    job.outcome.status = "skipped"
+                    job.outcome.reason = f"{type(exc).__name__}: {exc}"
                 logger.warning(
                     "Skipping permanent send error (%s) on chat %s for '%s'",
                     type(exc).__name__,
@@ -688,6 +706,9 @@ class ForwardDispatcher:
 
             except Exception as exc:
                 self.stats.failed += 1
+                if job.outcome is not None:
+                    job.outcome.status = "failed"
+                    job.outcome.reason = f"{type(exc).__name__}: {exc}"
                 logger.warning(
                     "Dispatch job '%s' on chat %s failed: %s: %s",
                     job.description,
@@ -701,5 +722,7 @@ class ForwardDispatcher:
 
             self.rate_controller.on_success(job.chat_id)
             self.stats.succeeded += 1
+            if job.outcome is not None:
+                job.outcome.status = "sent"
             if not job.future.done():
                 job.future.set_result(result)

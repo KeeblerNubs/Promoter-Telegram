@@ -7,7 +7,8 @@ import logging
 import random
 from collections import deque
 from dataclasses import dataclass
-from typing import Any, Callable, Sequence
+from pathlib import Path
+from typing import Any, Awaitable, Callable, Sequence
 
 from forwarder.db import Database, EndpointRecord, PromoItem
 from forwarder.entities import (
@@ -18,9 +19,17 @@ from forwarder.entities import (
     get_raw_text_and_entities,
 )
 from forwarder.handlers.forwarder import InstantForwarder
+from forwarder.progress import (
+    BroadcastReport,
+    DeliveryOutcome,
+    ProgressUpdateCallback,
+    monitor_broadcast_futures,
+)
 from forwarder.rate_limiter import DispatchPriority, ForwardDispatcher
 
 logger = logging.getLogger(__name__)
+
+ReportCallback = Callable[[BroadcastReport], Awaitable[None]]
 
 
 @dataclass
@@ -30,6 +39,7 @@ class ScheduleCycleResult:
     pruned_promos: int
     status_summary: str
     had_error: bool = False
+    report: BroadcastReport | None = None
 
 
 class TimedForwarder:
@@ -46,12 +56,18 @@ class TimedForwarder:
         forwarder: InstantForwarder,
         *,
         rng: Callable[[Sequence[Any]], Any] = random.choice,
+        on_progress: ProgressUpdateCallback | None = None,
+        on_report: ReportCallback | None = None,
+        logs_dir: Path | str = Path("logs"),
     ) -> None:
         self.userbot = userbot
         self.db = db
         self.dispatcher = dispatcher
         self.forwarder = forwarder
         self._rng = rng
+        self.on_progress = on_progress
+        self.on_report = on_report
+        self.logs_dir = Path(logs_dir)
 
         self._task: asyncio.Task[None] | None = None
         self._stop_event = asyncio.Event()
@@ -226,30 +242,50 @@ class TimedForwarder:
 
             source_mode = self.db.get_schedule_source_mode()
             futures: list[asyncio.Future[Any]] = []
+            outcomes: list[DeliveryOutcome] = []
             pruned_promos = 0
+            preview_label = f"Timed ({source_mode})"
 
             try:
                 if source_mode == "memory":
-                    futures.extend(self._dispatch_from_memory_buffer())
+                    mem_futs, mem_preview = self._dispatch_from_memory_buffer(outcomes)
+                    futures.extend(mem_futs)
+                    if mem_preview:
+                        preview_label = mem_preview
 
                 if source_mode in ("stock", "both"):
-                    stock_futures, pruned = await self._dispatch_stock_promo()
+                    stock_futures, pruned = await self._dispatch_stock_promo(outcomes)
                     futures.extend(stock_futures)
                     pruned_promos += pruned
 
                 if source_mode in ("latest", "both"):
-                    latest_futures = await self._dispatch_latest_from_sources()
+                    latest_futures = await self._dispatch_latest_from_sources(outcomes)
                     futures.extend(latest_futures)
 
                 self._in_flight_futures = list(futures)
+                report: BroadcastReport | None = None
                 if futures:
-                    await asyncio.gather(*futures, return_exceptions=True)
+                    report = await monitor_broadcast_futures(
+                        futures,
+                        outcomes,
+                        mode_label=f"Timed / {source_mode}",
+                        preview=preview_label,
+                        on_progress=self.on_progress,
+                        logs_dir=self.logs_dir,
+                    )
+                    if self.on_report is not None:
+                        try:
+                            await self.on_report(report)
+                        except Exception:
+                            logger.exception("Error delivering timed broadcast confirmation/log.")
                 self._in_flight_futures.clear()
 
                 self._consecutive_errors = 0
+                pct_part = f" {report.progress_bar}" if report is not None else ""
                 summary = (
                     f"OK ({triggered_by}, mode={source_mode}, "
-                    f"sent={len(futures)}, pruned={pruned_promos})"
+                    f"sent={report.sent if report else 0}/{len(futures)}{pct_part}, "
+                    f"pruned={pruned_promos})"
                 )
                 self.db.record_schedule_run(summary)
                 logger.info("Timed cycle complete: %s", summary)
@@ -259,6 +295,7 @@ class TimedForwarder:
                     pruned_promos=pruned_promos,
                     status_summary=summary,
                     had_error=False,
+                    report=report,
                 )
             except Exception as exc:
                 self._consecutive_errors += 1
@@ -295,12 +332,14 @@ class TimedForwarder:
     # ------------------------------------------------------------------
     # Mode 1: In-Memory Last-X Buffer (default for Timed Mode)
     # ------------------------------------------------------------------
-    def _dispatch_from_memory_buffer(self) -> list[asyncio.Future[Any]]:
+    def _dispatch_from_memory_buffer(
+        self, outcomes: list[DeliveryOutcome] | None = None
+    ) -> tuple[list[asyncio.Future[Any]], str]:
         if not self._memory_buffer:
-            return []
+            return [], ""
         targets = self._active_targets()
         if not targets:
-            return []
+            return [], ""
 
         items_list = list(self._memory_buffer)
         selection_mode = self.db.get_promo_selection_mode()
@@ -311,17 +350,21 @@ class TimedForwarder:
             chosen = items_list[idx]
             self._memory_rr_index = (idx + 1) % len(items_list)
 
-        return self.forwarder.dispatch_prepared_items(
+        futures = self.forwarder.dispatch_prepared_items(
             chosen.items,
             targets,
             priority=DispatchPriority.BACKGROUND,
             label=f"timed-mem#{chosen.seq_id}",
+            outcomes=outcomes,
         )
+        return futures, chosen.preview
 
     # ------------------------------------------------------------------
     # Mode 2: Stock Promo Pool (round_robin / random)
     # ------------------------------------------------------------------
-    async def _dispatch_stock_promo(self) -> tuple[list[asyncio.Future[Any]], int]:
+    async def _dispatch_stock_promo(
+        self, outcomes: list[DeliveryOutcome] | None = None
+    ) -> tuple[list[asyncio.Future[Any]], int]:
         targets = self._active_targets()
         if not targets:
             return [], 0
@@ -344,7 +387,7 @@ class TimedForwarder:
 
             tried_ids.add(candidate.id)
             futures, available = await self.forwarder.dispatch_promo_across_accounts(
-                candidate, targets, priority=DispatchPriority.BACKGROUND
+                candidate, targets, priority=DispatchPriority.BACKGROUND, outcomes=outcomes
             )
             if not available:
                 logger.warning(
@@ -398,7 +441,9 @@ class TimedForwarder:
             return sorted(album, key=lambda m: getattr(m, "id", 0))
         return [anchor]
 
-    async def _dispatch_latest_from_sources(self) -> list[asyncio.Future[Any]]:
+    async def _dispatch_latest_from_sources(
+        self, outcomes: list[DeliveryOutcome] | None = None
+    ) -> list[asyncio.Future[Any]]:
         sources = self.db.list_sources(enabled_only=True)
         if not sources:
             return []
@@ -424,6 +469,7 @@ class TimedForwarder:
                         source_account_key=source.account_key,
                         priority=DispatchPriority.BACKGROUND,
                         record_mapping=False,
+                        outcomes=outcomes,
                     )
                 )
             else:
@@ -435,6 +481,7 @@ class TimedForwarder:
                         source_account_key=source.account_key,
                         priority=DispatchPriority.BACKGROUND,
                         record_mapping=False,
+                        outcomes=outcomes,
                     )
                 )
 

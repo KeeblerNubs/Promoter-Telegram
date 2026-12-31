@@ -20,6 +20,11 @@ from forwarder.entities import (
     send_prepared_items,
 )
 from forwarder.handlers.timed_forwarder import TimedForwarder
+from forwarder.progress import (
+    BroadcastReport,
+    DeliveryOutcome,
+    monitor_broadcast_futures,
+)
 from forwarder.rate_limiter import AccountRuntime, DispatchPriority, ForwardDispatcher
 from forwarder.telegram_sync import SyncSummary, sync_all_accounts
 
@@ -305,6 +310,54 @@ class AdminBotUI:
         preview = build_message_preview(incoming_msgs[0]) if incoming_msgs else "[Empty]"
         return prepared, preview
 
+    async def render_live_progress(self, progress_text: str) -> None:
+        """Render throttled live visual progress bar onto the active panel."""
+        buttons = [[Button.inline("⬅️ Back", b"menu:main")]]
+        await self._render_to_panel(progress_text, buttons)
+
+    async def report_broadcast_completion(self, report: BroadcastReport) -> None:
+        """Always render a confirmation message when 100% pushed out, or send compiled .log file."""
+        if report.all_pushed:
+            text = (
+                f"✅ **Forward Complete — All Targets Confirmed**\n"
+                f"Every target forward was pushed out successfully across **{len(self.accounts)}** account(s).\n\n"
+                f"`{report.progress_bar}` Successful (**{report.sent}/{report.total}**)\n"
+                f"• Mode: **{report.mode_label}** | Duration: `{report.elapsed_seconds:.1f}s`\n"
+                f"• Preview: `{report.preview}`"
+            )
+            buttons = [[Button.inline("⬅️ Back", b"menu:main")]]
+            await self._render_to_panel(text, buttons)
+            return
+
+        # Partial / failed / staggered delivery -> report summary + attach compiled .log file!
+        log_display = str(report.log_file_path) if report.log_file_path else "logs/"
+        text = (
+            f"⚠️ **Forward Finished with Exceptions — Log Compiled**\n"
+            f"Not all targets completed immediately; a detailed `.log` report was compiled.\n\n"
+            f"`{report.progress_bar}` Successful (**{report.sent}/{report.total}**)\n"
+            f"• ✅ Sent: **{report.sent}** | ⏳ Staggered: **{report.staggered}** | "
+            f"❌ Failed/Skipped: **{report.failed + report.skipped}**\n"
+            f"• Mode: **{report.mode_label}** | Duration: `{report.elapsed_seconds:.1f}s`\n"
+            f"• 📄 Log file: `{log_display}`"
+        )
+        buttons = [[Button.inline("⬅️ Back", b"menu:main")]]
+        await self._render_to_panel(text, buttons)
+
+        if report.log_file_path is not None and report.log_file_path.exists():
+            try:
+                log_msg = await self.bot.send_file(
+                    self.admin_id,
+                    file=str(report.log_file_path),
+                    caption=(
+                        f"📄 Forward Log ({report.mode_label}) — "
+                        f"{report.progress_bar} ({report.sent}/{report.total})"
+                    ),
+                )
+                if log_msg is not None and getattr(log_msg, "id", None):
+                    self.db.track_ui_message(self.admin_id, int(log_msg.id), kind="log")
+            except Exception as exc:
+                logger.warning("Failed to upload compiled log file to ADMIN_ID: %s", exc)
+
     async def _process_chatbox_input(
         self, messages: Sequence[Any], *, from_stock_prompt: bool = False
     ) -> None:
@@ -357,27 +410,23 @@ class AdminBotUI:
                 await self._render_to_panel(text, buttons)
                 return
 
+            outcomes: list[DeliveryOutcome] = []
             futures = self.timed_forwarder.forwarder.dispatch_prepared_items(
                 prepared,
                 targets,
                 priority=DispatchPriority.FORWARD,
                 label="instant-chatbox",
+                outcomes=outcomes,
             )
-            results = await asyncio.gather(*futures, return_exceptions=True) if futures else []
-            staggered_n = sum(1 for r in results if r == "staggered")
-            immediate_n = len(results) - staggered_n
-            stagger_note = (
-                f" | ⏳ Staggered on cooldown: **{staggered_n}**" if staggered_n else ""
+            report = await monitor_broadcast_futures(
+                futures,
+                outcomes,
+                mode_label="Instant Mode",
+                preview=preview,
+                on_progress=self.render_live_progress,
+                logs_dir=self.timed_forwarder.logs_dir,
             )
-
-            text, buttons = self.render_main_menu(
-                notice=(
-                    f"⚡ **Forwarded Instantly (Not Stored)**\n"
-                    f"• Preview: `{preview}`\n"
-                    f"• Sent now: **{immediate_n}**{stagger_note} (across **{len(self.accounts)}** account(s))"
-                )
-            )
-            await self._render_to_panel(text, buttons)
+            await self.report_broadcast_completion(report)
             return
 
         # TIMED MODE: Keep only last X messages in RAM.

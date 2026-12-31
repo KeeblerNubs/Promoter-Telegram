@@ -67,10 +67,11 @@ Select directly from the main Admin Control Panel:
 .
 ├── advanced_forwarder.py          # Windows & Linux entrypoint (UTF-8 console, fail-fast)
 ├── forwarder/
-│   ├── __init__.py                # Package version (v1.4.0)
+│   ├── __init__.py                # Package version (v1.5.0)
 │   ├── config.py                  # Multi-account .env loader & human duration parser
 │   ├── db.py                      # SQLite WAL persistence, v1->v5 migrations & caches
 │   ├── entities.py                # UTF-16 entity rewriting, URL whitelist & media helpers
+│   ├── progress.py                # Visual progress bar, confirmation & failure .log compiler
 │   ├── rate_limiter.py            # Per-account AccountRuntime, AdaptiveRateController & ForwardDispatcher
 │   ├── telegram_sync.py           # Multi-account dialog, forum topic & Telegram folder sync
 │   ├── main.py                    # Supervised N-userbot + Admin Bot asyncio lifecycle

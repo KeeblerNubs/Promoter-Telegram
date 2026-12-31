@@ -252,6 +252,9 @@ class ForwarderApplication:
         for acc in self.accounts:
             acc.dispatcher.on_alert = self.admin_ui.send_admin_alert
 
+        self.timed_forwarder.on_progress = self.admin_ui.render_live_progress
+        self.timed_forwarder.on_report = self.admin_ui.report_broadcast_completion
+
         self._stop_event = asyncio.Event()
 
     def request_shutdown(self) -> None:

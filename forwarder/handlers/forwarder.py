@@ -22,6 +22,7 @@ from forwarder.entities import (
     send_prepared_items,
     send_single_message,
 )
+from forwarder.progress import DeliveryOutcome
 from forwarder.rate_limiter import AccountRuntime, DispatchPriority, ForwardDispatcher
 
 logger = logging.getLogger(__name__)
@@ -269,6 +270,7 @@ class InstantForwarder:
         source_account_key: str = "",
         priority: DispatchPriority = DispatchPriority.FORWARD,
         record_mapping: bool = True,
+        outcomes: list[DeliveryOutcome] | None = None,
     ) -> list[asyncio.Future[Any]]:
         source_msg_id = int(getattr(message, "id", 0))
         source_topic_id = extract_topic_id(message)
@@ -329,6 +331,19 @@ class InstantForwarder:
                         )
                 return sent
 
+            outcome = (
+                DeliveryOutcome(
+                    account_name=dest_account.name,
+                    chat_id=target.chat_id,
+                    topic_id=target.topic_id,
+                    target_title=target.display_name,
+                )
+                if outcomes is not None
+                else None
+            )
+            if outcome is not None and outcomes is not None:
+                outcomes.append(outcome)
+
             fut = dest_account.dispatcher.enqueue(
                 priority=priority,
                 chat_id=target.chat_id,
@@ -336,6 +351,7 @@ class InstantForwarder:
                 description=f"[{dest_account.name}] forward {source_chat_id}/{source_msg_id} -> {target.chat_id}",
                 stagger_offset=stagger_offset,
                 defer_on_cooldown=True,
+                outcome=outcome,
             )
             futures.append(fut)
 
@@ -350,6 +366,7 @@ class InstantForwarder:
         source_account_key: str = "",
         priority: DispatchPriority = DispatchPriority.FORWARD,
         record_mapping: bool = True,
+        outcomes: list[DeliveryOutcome] | None = None,
     ) -> list[asyncio.Future[Any]]:
         ordered = sorted(messages, key=lambda m: getattr(m, "id", 0))
         if not ordered:
@@ -419,11 +436,25 @@ class InstantForwarder:
                             )
                 return sent_list
 
+            outcome = (
+                DeliveryOutcome(
+                    account_name=dest_account.name,
+                    chat_id=target.chat_id,
+                    topic_id=target.topic_id,
+                    target_title=target.display_name,
+                )
+                if outcomes is not None
+                else None
+            )
+            if outcome is not None and outcomes is not None:
+                outcomes.append(outcome)
+
             fut = dest_account.dispatcher.enqueue(
                 priority=priority,
                 chat_id=target.chat_id,
                 action=_send_group,
                 description=f"[{dest_account.name}] album {source_chat_id} ({len(ordered)} items) -> {target.chat_id}",
+                outcome=outcome,
             )
             futures.append(fut)
 
@@ -436,6 +467,7 @@ class InstantForwarder:
         *,
         priority: DispatchPriority = DispatchPriority.FORWARD,
         label: str = "chatbox",
+        outcomes: list[DeliveryOutcome] | None = None,
     ) -> list[asyncio.Future[Any]]:
         """Dispatch PreparedItem(s) across 1..N accounts using upload-once InputMedia reuse."""
         if not items or not targets:
@@ -483,6 +515,19 @@ class InstantForwarder:
                 dest.dispatcher.sent_ring.add_many(t.chat_id, sent_ids)
                 return sent_list
 
+            outcome = (
+                DeliveryOutcome(
+                    account_name=dest_account.name,
+                    chat_id=target.chat_id,
+                    topic_id=target.topic_id,
+                    target_title=target.display_name,
+                )
+                if outcomes is not None
+                else None
+            )
+            if outcome is not None and outcomes is not None:
+                outcomes.append(outcome)
+
             fut = dest_account.dispatcher.enqueue(
                 priority=priority,
                 chat_id=target.chat_id,
@@ -490,6 +535,7 @@ class InstantForwarder:
                 description=f"[{dest_account.name}] {label} -> {target.chat_id}",
                 stagger_offset=stagger_offset,
                 defer_on_cooldown=True,
+                outcome=outcome,
             )
             futures.append(fut)
 
@@ -537,6 +583,7 @@ class InstantForwarder:
         targets: Sequence[EndpointRecord],
         *,
         priority: DispatchPriority = DispatchPriority.BACKGROUND,
+        outcomes: list[DeliveryOutcome] | None = None,
     ) -> tuple[list[asyncio.Future[Any]], bool]:
         """Propagate a promo across 1..N accounts using each account's native Saved Messages copy.
 
@@ -598,6 +645,7 @@ class InstantForwarder:
                         source_account_key=source_acc_key,
                         priority=priority,
                         record_mapping=False,
+                        outcomes=outcomes,
                     )
                 )
             else:
@@ -609,6 +657,7 @@ class InstantForwarder:
                         source_account_key=source_acc_key,
                         priority=priority,
                         record_mapping=False,
+                        outcomes=outcomes,
                     )
                 )
 
