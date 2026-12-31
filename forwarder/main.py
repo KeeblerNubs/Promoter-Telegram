@@ -152,6 +152,7 @@ class ForwarderApplication:
             config.db_path,
             default_interval_seconds=config.default_schedule_interval_seconds,
         )
+        self.db.connect()
         lock_file = (
             config.db_path.parent / "forwarder.lock"
             if str(config.db_path) != ":memory:"
